@@ -69,6 +69,14 @@ public final class Prefs {
     }
     public void setGeminiModel(String v) { sp.edit().putString("gemini_model", v == null ? "" : v.trim()).apply(); }
 
+    /** The Gemini model that answered last (used first next time). */
+    public String geminiWorkingModel() { return sp.getString("gemini_working_model", ""); }
+    public void setGeminiWorkingModel(String v) { sp.edit().putString("gemini_working_model", v).apply(); }
+
+    public String lastCrash() { return sp.getString("last_crash", ""); }
+    @android.annotation.SuppressLint("ApplySharedPref")
+    public void setLastCrash(String v) { sp.edit().putString("last_crash", v).commit(); }
+
     /** True when an AI translation service is configured. */
     public boolean hasLlm() { return useGemini() ? !geminiKey().isEmpty() : !apiKey().isEmpty(); }
     public String llmKey() { return useGemini() ? geminiKey() : apiKey(); }

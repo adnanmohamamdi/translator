@@ -341,65 +341,110 @@ public final class TranslationEngine {
 
     private volatile boolean geminiThinkingOk = true;
 
-    private String callGemini(String sys, JSONArray parts, boolean json, String key) throws Exception {
-        for (int attempt = 0; attempt < 2; attempt++) {
-            JSONObject body = new JSONObject();
-            body.put("systemInstruction", new JSONObject().put("parts", textParts(sys)));
-            JSONArray contents = new JSONArray();
-            JSONObject c = new JSONObject();
-            c.put("role", "user");
-            c.put("parts", parts);
-            contents.put(c);
-            body.put("contents", contents);
-            JSONObject gc = new JSONObject();
-            gc.put("temperature", 0.2);
-            if (json) gc.put("responseMimeType", "application/json");
-            if (geminiThinkingOk) gc.put("thinkingConfig", new JSONObject().put("thinkingLevel", "minimal"));
-            body.put("generationConfig", gc);
+    /** Models tried in order when one is busy (HTTP 503/429/500) or not available (404). */
+    private java.util.List<String> geminiModels() {
+        java.util.LinkedHashSet<String> m = new java.util.LinkedHashSet<>();
+        String working = prefs.geminiWorkingModel();
+        if (!working.isEmpty()) m.add(working);
+        m.add(prefs.geminiModel());
+        m.add("gemini-3.5-flash");
+        m.add("gemini-3.8-flash");
+        m.add("gemini-3.1-flash-lite");
+        return new java.util.ArrayList<>(m);
+    }
 
-            String model = prefs.geminiModel();
-            HttpURLConnection conn = (HttpURLConnection) new URL(
-                    "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent").openConnection();
-            try {
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(8000);
-                conn.setReadTimeout(30000);
-                conn.setDoOutput(true);
-                conn.setRequestProperty("content-type", "application/json");
-                conn.setRequestProperty("x-goog-api-key", key);
-                OutputStream os = conn.getOutputStream();
-                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
-                os.close();
-                int code = conn.getResponseCode();
-                String resp = readAll(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-                if (code == 400 && geminiThinkingOk && resp.toLowerCase().contains("think")) {
-                    geminiThinkingOk = false;      // this model doesn't take the option: retry without it
-                    continue;
-                }
-                if (code < 200 || code >= 300) throw new IOException(explainGemini(code, shortError(resp)));
-                JSONObject j = new JSONObject(resp);
-                JSONArray cands = j.optJSONArray("candidates");
-                if (cands == null || cands.length() == 0) {
-                    JSONObject fb = j.optJSONObject("promptFeedback");
-                    throw new IOException("پاسخی برنگشت" + (fb != null ? " (" + fb.optString("blockReason") + ")" : ""));
-                }
-                JSONObject content = cands.getJSONObject(0).optJSONObject("content");
-                JSONArray ps = content == null ? null : content.optJSONArray("parts");
-                StringBuilder out = new StringBuilder();
-                if (ps != null) {
-                    for (int i = 0; i < ps.length(); i++) {
-                        JSONObject p = ps.getJSONObject(i);
-                        if (p.optBoolean("thought", false)) continue;
-                        out.append(p.optString("text", ""));
+    private static final class HttpFail extends IOException {
+        final int code;
+        final String body;
+
+        HttpFail(int code, String body) {
+            super("HTTP " + code);
+            this.code = code;
+            this.body = body;
+        }
+    }
+
+    private String callGemini(String sys, JSONArray parts, boolean json, String key) throws Exception {
+        HttpFail last = null;
+        for (String model : geminiModels()) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    String r = geminiOnce(model, sys, parts, json, key);
+                    if (!model.equals(prefs.geminiWorkingModel())) prefs.setGeminiWorkingModel(model);
+                    return r;
+                } catch (HttpFail f) {
+                    last = f;
+                    if (f.code == 400 && geminiThinkingOk && f.body.toLowerCase().contains("think")) {
+                        geminiThinkingOk = false;     // this model doesn't take the option: retry without it
+                        attempt--;
+                        continue;
                     }
+                    boolean busy = f.code == 503 || f.code == 500 || f.code == 429 || f.code == 504;
+                    boolean missing = f.code == 404 || (f.code == 400 && f.body.toLowerCase().contains("model"));
+                    if (busy && attempt == 0) {
+                        Thread.sleep(700);              // busy: wait a moment and try once more
+                        continue;
+                    }
+                    if (busy || missing) break;         // try the next model
+                    throw new IOException(explainGemini(f.code, shortError(f.body)));   // e.g. bad key
                 }
-                if (out.length() == 0) throw new IOException("پاسخ خالی");
-                return out.toString();
-            } finally {
-                conn.disconnect();
             }
         }
+        if (last != null) throw new IOException(explainGemini(last.code, shortError(last.body)));
         throw new IOException("درخواست ناموفق");
+    }
+
+    private String geminiOnce(String model, String sys, JSONArray parts, boolean json, String key) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("systemInstruction", new JSONObject().put("parts", textParts(sys)));
+        JSONArray contents = new JSONArray();
+        JSONObject c = new JSONObject();
+        c.put("role", "user");
+        c.put("parts", parts);
+        contents.put(c);
+        body.put("contents", contents);
+        JSONObject gc = new JSONObject();
+        gc.put("temperature", 0.2);
+        if (json) gc.put("responseMimeType", "application/json");
+        if (geminiThinkingOk) gc.put("thinkingConfig", new JSONObject().put("thinkingLevel", "minimal"));
+        body.put("generationConfig", gc);
+
+        HttpURLConnection conn = (HttpURLConnection) new URL(
+                "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent").openConnection();
+        try {
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(30000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("content-type", "application/json");
+            conn.setRequestProperty("x-goog-api-key", key);
+            OutputStream os = conn.getOutputStream();
+            os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            os.close();
+            int code = conn.getResponseCode();
+            String resp = readAll(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+            if (code < 200 || code >= 300) throw new HttpFail(code, resp);
+            JSONObject j = new JSONObject(resp);
+            JSONArray cands = j.optJSONArray("candidates");
+            if (cands == null || cands.length() == 0) {
+                JSONObject fb = j.optJSONObject("promptFeedback");
+                throw new IOException("پاسخی برنگشت" + (fb != null ? " (" + fb.optString("blockReason") + ")" : ""));
+            }
+            JSONObject content = cands.getJSONObject(0).optJSONObject("content");
+            JSONArray ps = content == null ? null : content.optJSONArray("parts");
+            StringBuilder out = new StringBuilder();
+            if (ps != null) {
+                for (int i = 0; i < ps.length(); i++) {
+                    JSONObject p = ps.getJSONObject(i);
+                    if (p.optBoolean("thought", false)) continue;
+                    out.append(p.optString("text", ""));
+                }
+            }
+            if (out.length() == 0) throw new IOException("پاسخ خالی");
+            return out.toString();
+        } finally {
+            conn.disconnect();
+        }
     }
 
     private static String explainGemini(int code, String msg) {
@@ -411,7 +456,7 @@ public final class TranslationEngine {
         else if (code == 403) hint = "این کلید اجازهٔ استفاده از Gemini API را ندارد (در Google AI Studio بررسی کنید).";
         else if (code == 404) hint = "نام مدل پیدا نشد؛ در تنظیمات نام مدل را بررسی کنید.";
         else if (code == 429) hint = "سهمیهٔ رایگان یا محدودیت تعداد درخواست تمام شده؛ کمی صبر کنید.";
-        else if (code >= 500) hint = "سرور گوگل موقتاً در دسترس نیست.";
+        else if (code >= 500) hint = "کلید شما درست است؛ سرورهای Gemini الان خیلی شلوغ‌اند (همهٔ مدل‌ها امتحان شد). چند ثانیه بعد دوباره امتحان کنید.";
         else hint = "خطای سرویس.";
         return hint + "\n(HTTP " + code + ": " + msg + ")";
     }

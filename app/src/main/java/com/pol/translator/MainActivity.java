@@ -2,6 +2,7 @@ package com.pol.translator;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -36,6 +37,8 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.util.ArrayList;
 
 public class MainActivity extends Activity implements SpeechEngine.Listener, TextToSpeech.OnInitListener {
@@ -85,7 +88,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     private int pendingChunks;
     private boolean turnEndPending;
     private boolean geminiErrorShown;
-    private final Runnable turnEndRun = this::endTurnByPause;
+    private final Runnable turnEndRun = () -> guard(this::endTurnByPause);
     private final Runnable listenAutoRun = this::listenAuto;
     private Switch compatSwitch;
     private TextView apiResult;
@@ -127,6 +130,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = new Prefs(this);
+        installCrashRecorder();
         tr = new TranslationEngine(prefs);
         speech = new SpeechEngine(this, prefs, this);
         tts = new TextToSpeech(this, this);
@@ -150,6 +154,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
 
         setContentView(root);
         show(0);
+        showLastCrash();
         downloadModels();
         if (!speech.available()) {
             setStatus("سرویس تشخیص گفتار پیدا نشد؛ برنامهٔ Google را نصب یا به‌روز کنید", false);
@@ -186,12 +191,12 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
 
                 @Override
                 public void onDone(String utteranceId) {
-                    main.post(MainActivity.this::onTtsDone);
+                    main.post(() -> guard(MainActivity.this::onTtsDone));
                 }
 
                 @Override
                 public void onError(String utteranceId) {
-                    main.post(MainActivity.this::onTtsDone);
+                    main.post(() -> guard(MainActivity.this::onTtsDone));
                 }
             });
         }
@@ -246,8 +251,8 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         }
         prefs.setCompatVoice(true);
         if (compatSwitch != null) compatSwitch.setChecked(true);
-        toast("تشخیص گفتار داخل اپ روی این گوشی کار نکرد؛ «حالت سازگار» فعال شد. دوباره صحبت کنید.");
-        startCompat(l);
+        setStatus("تشخیص گفتار داخل اپ روی این گوشی جواب نداد؛ «حالت سازگار» فعال شد", false);
+        toast("تشخیص گفتار داخل اپ روی این گوشی جواب نداد؛ «حالت سازگار» فعال شد. دکمه را دوباره بزنید (پنجرهٔ صوتی گوگل باز می‌شود).");
     }
 
     /** Google's own voice-input window: works on every phone with the Google app. */
@@ -307,7 +312,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     @Override
     public void onPartial(final Lang l0, final String text) {
         if (autoMode) {
-            autoPartial(text);
+            guard(() -> autoPartial(text));
             return;
         }
         final Lang l = l0;
@@ -332,7 +337,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     @Override
     public void onFinal(final Lang l, final String text) {
         if (autoMode) {
-            autoSegment(text, speech.lastDetected(), l);
+            guard(() -> autoSegment(text, speech.lastDetected(), l));
             return;
         }
         partialSeq++;
@@ -384,6 +389,51 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     @Override
     public void onMessage(String message) {
         toast(message);
+    }
+
+    // ------------------------------------------------------------------ error capture
+
+    private static String stack(Throwable t) {
+        StringWriter sw = new StringWriter();
+        t.printStackTrace(new PrintWriter(sw));
+        String st = sw.toString();
+        return st.length() > 3000 ? st.substring(0, 3000) : st;
+    }
+
+    /** Records an uncaught crash so it can be shown (and sent) on the next start. */
+    private void installCrashRecorder() {
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        final Prefs p = prefs;
+        Thread.setDefaultUncaughtExceptionHandler((th, ex) -> {
+            try {
+                p.setLastCrash("برنامه بسته شد · " + th.getName() + "\n" + stack(ex));
+            } catch (Throwable ignored) {
+            }
+            if (prev != null) prev.uncaughtException(th, ex);
+        });
+    }
+
+    private void showLastCrash() {
+        final String c = prefs.lastCrash();
+        if (c.isEmpty()) return;
+        prefs.setLastCrash("");
+        new AlertDialog.Builder(this)
+                .setTitle("گزارش خطا")
+                .setMessage("دفعهٔ قبل خطایی رخ داد. لطفاً از این پیام عکس بگیرید یا «کپی» را بزنید و بفرستید تا رفع شود:\n\n" + c)
+                .setPositiveButton("کپی", (d, w) -> copy(c))
+                .setNegativeButton("بستن", null)
+                .show();
+    }
+
+    /** Runs UI work; an unexpected error is recorded instead of closing the app. */
+    private void guard(Runnable r) {
+        try {
+            r.run();
+        } catch (Throwable t) {
+            prefs.setLastCrash("خطا گرفته شد و برنامه ادامه داد\n" + stack(t));
+            onDebug("خطای داخلی: " + t);
+            setStatus("خطای داخلی (" + t.getClass().getSimpleName() + ") — برنامه ادامه می‌دهد", false);
+        }
     }
 
     @Override
@@ -476,13 +526,15 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
 
             @Override
             public void onChunk(byte[] pcm) {
-                geminiChunk(pcm);
+                guard(() -> geminiChunk(pcm));
             }
 
             @Override
             public void onLongSilence() {
-                turnEndPending = true;
-                maybeEndTurn();
+                guard(() -> {
+                    turnEndPending = true;
+                    maybeEndTurn();
+                });
             }
         });
         segmenter.start();
@@ -497,9 +549,11 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             public void onResult(Lang l, String text, String translation, String english) {
                 pendingChunks--;
                 if (!autoMode) return;
-                geminiSegment(l, text, translation, english);
-                if (pendingChunks == 0) liveBubble.setVisibility(View.GONE);
-                maybeEndTurn();
+                guard(() -> {
+                    geminiSegment(l, text, translation, english);
+                    if (pendingChunks == 0) liveBubble.setVisibility(View.GONE);
+                    maybeEndTurn();
+                });
             }
 
             @Override
@@ -1296,6 +1350,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         apiResult.setTextIsSelectable(true);
         save.setOnClickListener(v -> {
             prefs.setGeminiKey(gemKeyInput.getText().toString());
+            if (!gemModelInput.getText().toString().trim().equals(prefs.geminiModel())) prefs.setGeminiWorkingModel("");
             prefs.setGeminiModel(gemModelInput.getText().toString());
             prefs.setBaseUrl(baseInput.getText().toString());
             prefs.setModel(modelInput.getText().toString());
