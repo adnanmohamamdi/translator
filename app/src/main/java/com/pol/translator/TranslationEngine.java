@@ -393,16 +393,23 @@ public final class TranslationEngine {
      * One request does everything: hears the clip, detects Korean/Persian, transcribes,
      * translates (in the chosen register) and gives English. Clips are processed in order.
      */
+    private volatile long onlinePausedUntil = 0;
+
+    /** False for a little while after the online service was busy/unreachable (we stay offline meanwhile). */
+    public boolean onlineAvailable() {
+        return System.currentTimeMillis() >= onlinePausedUntil;
+    }
+
     public void transcribeTranslate(final byte[] pcm, final Lang expected, final boolean forced, final AudioCallback cb) {
         final String key = prefs.geminiKey();
         final long queuedAt = System.currentTimeMillis();
         audioIo.execute(() -> {
-            if (System.currentTimeMillis() - queuedAt > 30000) {   // too old to be useful: skip, keep up with the talk
+            if (System.currentTimeMillis() - queuedAt > 8000) {   // too old to be useful: skip, keep up with the talk
                 main.post(cb::onNothing);
                 return;
             }
             try {
-                JSONObject r = geminiAudio(pcm, expected, forced, key);
+                JSONObject r = geminiAudio(pcm, expected, forced, key, 9000);
                 String lg = r.optString("lang", "none").toLowerCase();
                 final String text = r.optString("text", "").trim();
                 final String tr = r.optString("translation", "").trim();
@@ -414,13 +421,38 @@ public final class TranslationEngine {
                 final Lang L = forced ? expected : (lg.startsWith("ko") ? Lang.KO : Lang.FA);
                 main.post(() -> cb.onResult(L, text, tr, en));
             } catch (Exception e) {
-                final String m = netMessage(e);
+                String m0 = netMessage(e);
+                if (!(m0.contains("کلید") && m0.contains("نامعتبر"))) {
+                    onlinePausedUntil = System.currentTimeMillis() + 20000;   // busy/slow: stay offline for 20 s
+                }
+                final String m = m0;
                 main.post(() -> cb.onError(m));
             }
         });
     }
 
-    private JSONObject geminiAudio(byte[] pcm, Lang expected, boolean forced, String key) throws Exception {
+    /** Offline-only translation (never waits for the network); answers only the newest request. */
+    private final java.util.concurrent.atomic.AtomicInteger offlineSeq = new java.util.concurrent.atomic.AtomicInteger();
+
+    public void translateOfflineLatest(final String text, final Lang from, final Callback cb) {
+        final int seq = offlineSeq.incrementAndGet();
+        quick(text, from, new Callback() {
+            @Override
+            public void onResult(String t, String english, boolean llm) {
+                if (seq == offlineSeq.get()) cb.onResult(t, english, llm);
+            }
+
+            @Override
+            public void onError(String message) {
+            }
+        }, false);
+    }
+
+    public void translateOffline(final String text, final Lang from, final Callback cb) {
+        quick(text, from, cb, false);
+    }
+
+    private JSONObject geminiAudio(byte[] pcm, Lang expected, boolean forced, String key, long budgetMs) throws Exception {
         String sys = "You are an expert live interpreter between Korean and Persian (Farsi). "
                 + "You receive one short audio clip of a person speaking either Korean or Persian, possibly with background noise "
                 + "or other people talking far away. "
@@ -449,7 +481,7 @@ public final class TranslationEngine {
         JSONObject t = new JSONObject();
         t.put("text", hint);
         parts.put(t);
-        String r = callGemini(sys, parts, true, key).trim();
+        String r = callGemini(sys, parts, true, key, budgetMs).trim();
         if (r.startsWith("```")) {
             r = r.replaceAll("^```[a-zA-Z]*", "").replaceAll("```$", "").trim();
         }
@@ -561,6 +593,10 @@ public final class TranslationEngine {
     }
 
     private String callGemini(String sys, JSONArray parts, boolean json, String key) throws Exception {
+        return callGemini(sys, parts, json, key, GEMINI_BUDGET_MS);
+    }
+
+    private String callGemini(String sys, JSONArray parts, boolean json, String key, long budgetMs) throws Exception {
         if (geminiAvailable == null) {
             try {
                 listGeminiModels(key);
@@ -568,7 +604,7 @@ public final class TranslationEngine {
                 // fall back to known names
             }
         }
-        long deadline = System.currentTimeMillis() + GEMINI_BUDGET_MS;
+        long deadline = System.currentTimeMillis() + budgetMs;
         HttpFail last = null;
         Exception lastNet = null;
         for (String model : geminiModels()) {

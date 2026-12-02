@@ -76,6 +76,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         String bestEn;
         boolean bestIsLlm;
         boolean finished;
+        final java.util.ArrayList<Piece> pieces = new java.util.ArrayList<>();
     }
 
     private boolean autoMode;
@@ -158,7 +159,8 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         show(0);
         showLastCrash();
         downloadModels();
-        if (!speech.available()) {
+        prepareVosk(false);
+        if (false && !speech.available()) {
             setStatus("سرویس تشخیص گفتار پیدا نشد؛ برنامهٔ Google را نصب یا به‌روز کنید", false);
         }
     }
@@ -229,8 +231,8 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     }
 
     private void onMic(Lang l) {
-        if (geminiReady()) {
-            // Same route as the auto mode (works on every phone), but the language is known.
+        if (VoskModels.ready(l) || geminiReady()) {
+            // Same route as the auto mode (offline live text + online accuracy), but the language is known.
             if (autoMode && forcedLang == l) {          // second tap: finish now
                 if (segmenter != null && !ttsBusy) {
                     setStatus("در حال ترجمه…", true);
@@ -478,31 +480,46 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         diagLog.setText("");
         final StringBuilder rep = new StringBuilder();
         rep.append("گوشی: ").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
-                .append(" · Android API ").append(android.os.Build.VERSION.SDK_INT).append(" · نسخهٔ اپ ۱.۸\n");
+                .append(" · Android API ").append(android.os.Build.VERSION.SDK_INT).append(" · نسخهٔ اپ ۲٫۰\n");
         rep.append("سرویس هوش مصنوعی: ").append(prefs.useGemini() ? "Gemini" : "Claude/GLM")
                 .append(prefs.hasLlm() ? " (کلید وارد شده)" : " (بدون کلید)").append('\n');
         boolean micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         rep.append("اجازهٔ میکروفون: ").append(micOk ? "✓" : "✗ داده نشده").append('\n');
         rep.append("صدای کره‌ای (TTS): ").append(ttsState(Lang.KO)).append('\n');
         rep.append("صدای فارسی (TTS): ").append(ttsState(Lang.FA)).append('\n');
+        rep.append("گفتار آفلاین (Vosk): ").append(VoskModels.status(this)).append('\n');
         rep.append("سرویس‌های گفتار گوشی: ").append(speech.allServices()).append('\n');
-        diagLog.setText(rep + "…در حال بررسی اینترنت و هوش مصنوعی و میکروفون (حدود ۳۰ ثانیه). برای آزمایش میکروفون، وقتی نوشته شد «صحبت کنید»، چند کلمه بگویید.");
         final boolean micGranted = micOk;
         new Thread(() -> {
             final StringBuilder r2 = new StringBuilder(rep);
-            r2.append(tr.diagnoseOffline()).append('\n');
-            post(r2, "…");
-            r2.append(tr.diagnoseAi()).append('\n');
             if (micGranted) {
-                post(r2, "صحبت کنید… (۳ ثانیه)");
-                r2.append(micTest()).append('\n');
+                // Mic first, with a clear countdown, so the test really hears speech.
+                for (int i = 3; i >= 1; i--) {
+                    post(r2, "آزمایش میکروفون تا " + i + " ثانیهٔ دیگر… آماده شوید که حرف بزنید");
+                    sleep(1000);
+                }
+                post(r2, "الان با صدای معمولی حرف بزنید (۴ ثانیه)…");
+                r2.append(micTest(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION, "منبع گفتار")).append('\n');
+                post(r2, "دوباره حرف بزنید (منبع دوم، ۴ ثانیه)…");
+                r2.append(micTest(android.media.MediaRecorder.AudioSource.MIC, "منبع میکروفون")).append('\n');
             }
+            post(r2, "…در حال بررسی مدل‌ها و اینترنت");
+            r2.append(tr.diagnoseOffline()).append('\n');
+            post(r2, "…در حال بررسی هوش مصنوعی (تا ۳۰ ثانیه)");
+            r2.append(tr.diagnoseAi()).append('\n');
             r2.append("پایان. «کپی گزارش» را بزنید و متن را بفرستید.");
             main.post(() -> {
                 diagLog.setText(r2.toString());
                 diagRunning = false;
             });
         }, "pol-diag").start();
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
+        }
     }
 
     private void post(final StringBuilder r, final String tail) {
@@ -522,38 +539,44 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         }
     }
 
-    /** Records 3 s and reports whether the mic hears speech (background thread). */
+    /** Records 4 s from one source and reports level + whether Android silenced the app. */
     @android.annotation.SuppressLint("MissingPermission")
-    private String micTest() {
+    private String micTest(int source, String name) {
         android.media.AudioRecord rec = null;
         try {
             int rate = 16000;
             int min = android.media.AudioRecord.getMinBufferSize(rate, android.media.AudioFormat.CHANNEL_IN_MONO,
                     android.media.AudioFormat.ENCODING_PCM_16BIT);
-            rec = new android.media.AudioRecord(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
+            rec = new android.media.AudioRecord(source, rate,
                     android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
-            if (rec.getState() != android.media.AudioRecord.STATE_INITIALIZED) return "میکروفون ✗ باز نشد (برنامهٔ دیگری از آن استفاده می‌کند؟)";
+            if (rec.getState() != android.media.AudioRecord.STATE_INITIALIZED) return name + " ✗ باز نشد (برنامهٔ دیگری از میکروفون استفاده می‌کند؟)";
             rec.startRecording();
-            if (rec.getRecordingState() != android.media.AudioRecord.RECORDSTATE_RECORDING) return "میکروفون ✗ ضبط شروع نشد";
+            if (rec.getRecordingState() != android.media.AudioRecord.RECORDSTATE_RECORDING) return name + " ✗ ضبط شروع نشد";
             short[] buf = new short[320];
-            long end = System.currentTimeMillis() + 3000;
+            long end = System.currentTimeMillis() + 4000;
             double maxRms = 0, sumRms = 0;
             int frames = 0;
+            boolean silenced = false;
             while (System.currentTimeMillis() < end) {
                 int n = rec.read(buf, 0, buf.length);
                 if (n <= 0) continue;
-                double s = 0;
-                for (int i = 0; i < n; i++) s += (double) buf[i] * buf[i];
-                double rms = Math.sqrt(s / n);
+                double sq = 0;
+                for (int i = 0; i < n; i++) sq += (double) buf[i] * buf[i];
+                double rms = Math.sqrt(sq / n);
                 maxRms = Math.max(maxRms, rms);
                 sumRms += rms;
                 frames++;
+                if (frames == 50 && android.os.Build.VERSION.SDK_INT >= 29) silenced = isSilenced(rec.getAudioSessionId());
             }
             double avg = frames == 0 ? 0 : sumRms / frames;
-            String verdict = maxRms > 1200 ? "✓ صدا شنیده شد" : (maxRms > 250 ? "⚠ صدا ضعیف است" : "✗ تقریباً صدایی نیامد");
-            return String.format(java.util.Locale.US, "میکروفون %s (بیشینه %.0f، میانگین %.0f)", verdict, maxRms, avg);
+            String verdict;
+            if (silenced) verdict = "✗ اندروید صدای میکروفون را برای این اپ قطع کرده (برنامهٔ دیگری میکروفون را گرفته، یا دسترسی میکروفون در تنظیمات حریم خصوصی خاموش است)";
+            else if (maxRms > 800) verdict = "✓ صدا خوب شنیده شد";
+            else if (maxRms > 150) verdict = "⚠ صدا ضعیف است (اپ آن را تقویت می‌کند)";
+            else verdict = "✗ تقریباً صدایی نیامد";
+            return String.format(java.util.Locale.US, "%s: %s (بیشینه %.0f، میانگین %.0f)", name, verdict, maxRms, avg);
         } catch (Exception e) {
-            return "میکروفون ✗ " + e;
+            return name + " ✗ " + e;
         } finally {
             if (rec != null) {
                 try {
@@ -563,6 +586,19 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
                 rec.release();
             }
         }
+    }
+
+    @android.annotation.TargetApi(29)
+    private boolean isSilenced(int session) {
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return false;
+            for (android.media.AudioRecordingConfiguration c : am.getActiveRecordingConfigurations()) {
+                if (c.getClientAudioSessionId() == session) return c.isClientSilenced();
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     @Override
@@ -622,90 +658,262 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         } else {
             setMicUi(forcedLang);
         }
-        if (geminiReady()) {
-            startGeminiAuto();
+        boolean offline = forcedLang == null ? VoskModels.ready() : VoskModels.ready(forcedLang);
+        boolean online = geminiReady();
+        if (offline || online) {
+            startLive(offline, online);
         } else {
-            if (!prefs.hasLlm()) {
-                toast("برای گفتگوی خودکارِ پیوسته و بدون قطعی، کلید Google Gemini را در تنظیمات وارد کنید. فعلاً حالت ساده اجرا می‌شود.");
+            if (VoskModels.busy()) toast("مدل‌های گفتار آفلاین هنوز در حال آماده‌سازی‌اند؛ کمی صبر کنید");
+            else toast("برای گفتگو، در تنظیمات «مدل‌های گفتار آفلاین» را دانلود کنید (یا کلید Gemini وارد کنید)");
+            if (forcedLang != null) {
+                Lang l = forcedLang;
+                stopAuto();
+                speech.start(l);           // last resort: the phone's own speech service
+            } else {
+                listenAuto();
             }
-            listenAuto();
         }
     }
 
-    // ---- Gemini continuous mode: the mic never stops; Gemini detects the language itself.
+    // ---- Live session: microphone always open.
+    //  offline (Vosk): live words + instant offline translation, never waits for the network;
+    //  online (Gemini): the same audio pieces are sent in parallel; a more accurate result replaces
+    //  the offline one when it arrives in time. If the service is busy we simply stay offline.
 
-    private void startGeminiAuto() {
+    private static final class Piece {
+        int id;
+        Lang lang;
+        String text = "";
+        String tr = "";
+        String en = "";
+        boolean online;          // text/translation come from Gemini
+        boolean onlinePending;
+        Turn turn;
+    }
+
+    private VoskEngine vosk;
+    private boolean liveOffline, liveOnline;
+    private final java.util.HashMap<Integer, Piece> pieces = new java.util.HashMap<>();
+    private long turnEndAt;
+    private boolean onlineNoteShown;
+
+    private void startLive(boolean offline, boolean online) {
+        liveOffline = offline;
+        liveOnline = online;
         pendingChunks = 0;
         turnEndPending = false;
         geminiErrorShown = false;
-        level.setColor(GREEN);
-        faceLevel.setColor(GREEN);
+        pieces.clear();
+        Lang expected = forcedLang != null ? forcedLang : Lang.FA;
+        String how = offline ? (online ? "آفلاین + دقیق آنلاین" : "آفلاین") : "آنلاین (Gemini)";
         if (forcedLang == null) {
-            setStatus("گفتگوی خودکار (Gemini): گوش می‌دهم… هر دو نفر راحت صحبت کنید", true);
+            level.setColor(GREEN);
+            faceLevel.setColor(GREEN);
+            setStatus("گفتگوی خودکار (" + how + "): گوش می‌دهم… هر دو نفر راحت صحبت کنید", true);
         } else {
             boolean ko = forcedLang == Lang.KO;
             level.setColor(ko ? BLUE : AMBER);
             faceLevel.setColor(ko ? BLUE : AMBER);
-            setStatus("در حال شنیدن (" + forcedLang.label + ")… بعد از هر مکث ترجمه می‌شود؛ برای پایان، دوباره بزنید", true);
+            setStatus("در حال شنیدن (" + forcedLang.label + "، " + how + ")… برای پایان ساکت بمانید یا دوباره بزنید", true);
         }
-        // Short pauses (≈0.6 s) send a piece for translation right away → near-simultaneous text.
-        segmenter = new VoiceSegmenter(Math.min(prefs.silenceMs(), 650), prefs.turnPauseMs(), new VoiceSegmenter.Listener() {
-            @Override
-            public void onLevel(float lv) {
-                level.push(lv);
-                faceLevel.push(lv);
-            }
+        if (offline) {
+            vosk = new VoskEngine(new VoskEngine.Listener() {
+                @Override
+                public void onLivePartial(Lang lang, String text) {
+                    guard(() -> livePartial(lang, text));
+                }
 
-            @Override
-            public void onSpeechStart() {
-                turnEndPending = false;
-                main.removeCallbacks(turnEndRun);
-                liveBubble.setBackground(round(0xFF0F1F17, 18, 0xFF1F5135));
-                liveBubble.setVisibility(View.VISIBLE);
-                liveOrig.setTextColor(GREEN);
-                liveOrig.setText("در حال شنیدن…");
-                liveTrans.setText("");
-                setEn(liveEn, "");
-            }
+                @Override
+                public void onPiece(int id, Lang lang, String text) {
+                    guard(() -> offlinePiece(id, lang, text));
+                }
+            }, forcedLang);
+            vosk.setExpected(expected);
+        }
+        segmenter = new VoiceSegmenter(Math.min(prefs.silenceMs(), 650), prefs.turnPauseMs(), vosk,
+                new VoiceSegmenter.Listener() {
+                    @Override
+                    public void onLevel(float lv) {
+                        level.push(lv);
+                        faceLevel.push(lv);
+                    }
 
-            @Override
-            public void onChunk(byte[] pcm) {
-                guard(() -> geminiChunk(pcm));
-            }
+                    @Override
+                    public void onSpeechStart() {
+                        guard(() -> {
+                            turnEndPending = false;
+                            main.removeCallbacks(turnEndRun);
+                            if (liveBubble.getVisibility() != View.VISIBLE) {
+                                liveBubble.setBackground(round(0xFF0F1F17, 18, 0xFF1F5135));
+                                liveOrig.setTextColor(GREEN);
+                                liveOrig.setText("در حال شنیدن…");
+                                liveTrans.setText("");
+                                setEn(liveEn, "");
+                                liveBubble.setVisibility(View.VISIBLE);
+                            }
+                        });
+                    }
 
-            @Override
-            public void onLongSilence() {
-                guard(() -> {
-                    turnEndPending = true;
-                    maybeEndTurn();
+                    @Override
+                    public void onChunk(int id, byte[] pcm) {
+                        guard(() -> onlineChunk(id, pcm));
+                    }
+
+                    @Override
+                    public void onDiscarded() {
+                        guard(() -> {
+                            if (pendingChunks == 0) liveBubble.setVisibility(View.GONE);
+                        });
+                    }
+
+                    @Override
+                    public void onLongSilence() {
+                        guard(() -> {
+                            turnEndPending = true;
+                            turnEndAt = System.currentTimeMillis();
+                            liveBubble.setVisibility(View.GONE);
+                            maybeEndTurn();
+                        });
+                    }
+
+                    @Override
+                    public void onMicError(String message) {
+                        guard(() -> {
+                            stopAuto();
+                            setStatus(message, false);
+                            toast(message);
+                        });
+                    }
                 });
-            }
-
-            @Override
-            public void onMicError(String message) {
-                guard(() -> {
-                    stopAuto();
-                    setStatus(message, false);
-                    toast(message);
-                });
-            }
-        });
         segmenter.start();
     }
 
-    private void geminiChunk(byte[] pcm) {
+    private Lang expectedLang() {
+        if (forcedLang != null) return forcedLang;
+        if (turn != null) return turn.lang;
+        return lastTurnLang != null ? lastTurnLang.other() : Lang.FA;
+    }
+
+    /** Live words while someone is talking + instant offline translation of them. */
+    private void livePartial(Lang lang, String text) {
+        if (!autoMode) return;
+        boolean ko = lang == Lang.KO;
+        liveBubble.setBackground(round(ko ? 0xFF0B1A2B : 0xFF17130B, 18, ko ? 0xFF2F5A8A : 0xFF6B4A12));
+        liveBubble.setVisibility(View.VISIBLE);
+        liveOrig.setTextColor(ko ? BLUE_TXT : AMBER_TXT);
+        liveOrig.setText(text);
+        level.setColor(ko ? BLUE : AMBER);
+        faceLevel.setColor(ko ? BLUE : AMBER);
+        updateFace(lang, text, null);
+        tr.translateOfflineLatest(text, lang, new TranslationEngine.Callback() {
+            @Override
+            public void onResult(String r, String en, boolean llm) {
+                if (!autoMode || liveBubble.getVisibility() != View.VISIBLE) return;
+                liveTrans.setText(r);
+                setEn(liveEn, en);
+                updateFace(lang, text, r, en);
+            }
+
+            @Override
+            public void onError(String m) {
+            }
+        });
+    }
+
+    private Piece piece(int id) {
+        Piece p = pieces.get(id);
+        if (p == null) {
+            p = new Piece();
+            p.id = id;
+            pieces.put(id, p);
+        }
+        return p;
+    }
+
+    /** The offline recognizer finished a piece and decided its language. */
+    private void offlinePiece(int id, Lang lang, String text) {
+        if (!autoMode) return;
+        final Piece p = piece(id);
+        if (vosk != null && forcedLang == null && p.turn == null) vosk.setExpected(lang);
+        if (p.online) return;                         // the accurate online result is already in
+        if (text == null || text.trim().isEmpty()) {
+            if (!p.onlinePending) pieces.remove(id);
+            maybeEndTurn();
+            return;
+        }
+        p.lang = lang;
+        p.text = text.trim();
+        if (pendingChunks == 0) liveBubble.setVisibility(View.GONE);
+        place(p);
+        // Instant offline translation…
+        tr.translateOffline(p.text, lang, new TranslationEngine.Callback() {
+            @Override
+            public void onResult(String r, String en, boolean llm) {
+                if (p.online) return;
+                p.tr = r;
+                p.en = en;
+                render(p.turn);
+                maybeEndTurn();
+            }
+
+            @Override
+            public void onError(String m) {
+                maybeEndTurn();
+            }
+        });
+        // …and, without Gemini, a text-AI upgrade (Claude/GLM) if a key is set.
+        if (!liveOnline && prefs.hasLlm() && prefs.mode() != Prefs.MODE_FAST) {
+            tr.translateFinal(p.text, lang, false, new TranslationEngine.Callback() {
+                @Override
+                public void onResult(String r, String en, boolean llm) {
+                    if (!llm || p.online) return;
+                    p.tr = r;
+                    p.en = en;
+                    p.online = true;
+                    render(p.turn);
+                }
+
+                @Override
+                public void onError(String m) {
+                }
+            });
+        }
+    }
+
+    /** The same audio piece goes to Gemini for an accurate result (if the service is available). */
+    private void onlineChunk(int id, byte[] pcm) {
+        if (!autoMode || !liveOnline || !tr.onlineAvailable()) {
+            if (!liveOffline && pendingChunks == 0) liveBubble.setVisibility(View.GONE);
+            if (!liveOffline && !tr.onlineAvailable()) {
+                setStatus("سرویس آنلاین موقتاً شلوغ است؛ کمی بعد دوباره امتحان می‌شود (مدل‌های آفلاین را دانلود کنید تا هیچ‌وقت متوقف نشود)", false);
+            }
+            return;
+        }
+        final Piece p = piece(id);
+        p.onlinePending = true;
         pendingChunks++;
-        liveOrig.setText("در حال ترجمه…");
-        Lang expected = forcedLang != null ? forcedLang
-                : (turn != null ? turn.lang : (lastTurnLang != null ? lastTurnLang.other() : Lang.FA));
-        tr.transcribeTranslate(pcm, expected, forcedLang != null, new TranslationEngine.AudioCallback() {
+        if (!liveOffline) liveOrig.setText("در حال ترجمه…");
+        tr.transcribeTranslate(pcm, expectedLang(), forcedLang != null, new TranslationEngine.AudioCallback() {
             @Override
             public void onResult(Lang l, String text, String translation, String english) {
                 pendingChunks--;
-                if (!autoMode) return;
+                p.onlinePending = false;
+                if (!autoMode && p.turn == null) return;
                 guard(() -> {
-                    geminiSegment(l, text, translation, english);
-                    if (pendingChunks == 0) liveBubble.setVisibility(View.GONE);
+                    p.online = true;
+                    p.text = text;
+                    p.tr = translation;
+                    p.en = english;
+                    if (p.turn == null) {
+                        p.lang = l;
+                        place(p);
+                    } else if (l != p.lang && p.turn.pieces.size() == 1 && !p.turn.finished) {
+                        p.lang = l;                      // Gemini corrects the language
+                        p.turn.lang = l;
+                        styleBubble(p.turn.views, l);
+                    }
+                    render(p.turn);
+                    if (pendingChunks == 0 && !liveOffline) liveBubble.setVisibility(View.GONE);
                     maybeEndTurn();
                 });
             }
@@ -713,69 +921,147 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             @Override
             public void onNothing() {
                 pendingChunks--;
-                if (pendingChunks == 0) liveBubble.setVisibility(View.GONE);
+                p.onlinePending = false;
+                if (!liveOffline && pendingChunks == 0) liveBubble.setVisibility(View.GONE);
                 maybeEndTurn();
             }
 
             @Override
             public void onError(String m) {
                 pendingChunks--;
-                if (pendingChunks == 0) liveBubble.setVisibility(View.GONE);
-                setStatus("خطای Gemini: " + m, false);
-                if (!geminiErrorShown) {
-                    geminiErrorShown = true;
-                    toast("خطای Gemini — جزئیات بالای صفحه و در تنظیمات (دکمهٔ آزمایش کلید)");
+                p.onlinePending = false;
+                if (!liveOffline && pendingChunks == 0) liveBubble.setVisibility(View.GONE);
+                if (!onlineNoteShown) {
+                    onlineNoteShown = true;
+                    setStatus((liveOffline ? "آنلاین در دسترس نیست؛ با ترجمهٔ آفلاین ادامه می‌دهیم — " : "خطای Gemini: ") + m, !liveOffline);
                 }
                 maybeEndTurn();
             }
         });
     }
 
-    /** A translated chunk. Same speaker → added to the open turn; other speaker → previous turn closes. */
-    private void geminiSegment(Lang l, String text, String translation, String english) {
-        if (turn != null && l != turn.lang) finishTurn(false);
+    /** Put a piece into the current turn (same speaker) or start a new turn (other speaker). */
+    private void place(Piece p) {
+        if (turn != null && turn.lang != p.lang) finishLiveTurn(false);
         if (turn == null) {
             turn = new Turn();
-            turn.lang = l;
-            turn.text.append(text);
-            turn.views = addBubble(l, text);
-            turn.best = translation;
-            turn.bestEn = english;
-        } else {
-            turn.text.append(' ').append(text);
-            turn.views[2].setText(turn.text.toString());
-            turn.best = turn.best + " " + translation;
-            turn.bestEn = (turn.bestEn == null || turn.bestEn.isEmpty()) ? english : turn.bestEn + " " + english;
+            turn.lang = p.lang;
+            turn.views = addBubble(p.lang, p.text);
         }
-        turn.bestFor = turn.text.toString();
-        turn.bestIsLlm = true;
-        turn.views[0].setText(turn.best);
-        setEn(turn.views[3], turn.bestEn);
-        turn.views[1].setText(l.label + "  ·  Gemini");
-        updateFace(l, turn.text.toString(), turn.best, turn.bestEn);
-        scrollDown();
-        setStatus("گوش می‌دهم… (" + l.label + " ادامه دهد یا طرف مقابل جواب بدهد)", true);
+        p.turn = turn;
+        turn.pieces.add(p);
+        render(turn);
+        setStatus("گوش می‌دهم… (" + p.lang.label + " ادامه دهد یا طرف مقابل جواب بدهد)", true);
     }
 
-    private void maybeEndTurn() {
-        if (!autoMode || !turnEndPending || pendingChunks != 0) return;
-        if (turn != null) {
-            turnEndPending = false;
-            finishTurn(true);
+    /** Shows a turn's pieces: original, translation, English; marks how accurate it is. */
+    private void render(Turn t) {
+        if (t == null || t.views == null) return;
+        StringBuilder o = new StringBuilder(), r = new StringBuilder(), e = new StringBuilder();
+        int online = 0, n = 0;
+        for (Piece p : t.pieces) {
+            if (p.text.isEmpty()) continue;
+            n++;
+            if (p.online) online++;
+            if (o.length() > 0) o.append(' ');
+            o.append(p.text);
+            if (!p.tr.isEmpty()) {
+                if (r.length() > 0) r.append(' ');
+                r.append(p.tr);
+            }
+            if (!p.en.isEmpty()) {
+                if (e.length() > 0) e.append(' ');
+                e.append(p.en);
+            }
         }
-        // A manual (one-language) session ends after its turn, once the translation has been read.
-        if (forcedLang != null && !ttsBusy && turn == null) stopAuto();
+        t.text.setLength(0);
+        t.text.append(o);
+        t.best = r.toString();
+        t.bestEn = e.toString();
+        t.bestFor = o.toString();
+        t.views[2].setText(o.toString());
+        t.views[0].setText(r.length() == 0 ? "…" : r.toString());
+        setEn(t.views[3], e.toString());
+        String acc = online == 0 ? "ترجمهٔ آفلاین" : (online == n ? "ترجمهٔ دقیق (آنلاین)" : "در حال دقیق‌تر شدن…");
+        t.views[1].setText(t.lang.label + "  ·  " + acc);
+        updateFace(t.lang, o.toString(), r.length() == 0 ? null : r.toString(), e.toString());
+        scrollDown();
+    }
+
+    private void styleBubble(TextView[] v, Lang l) {
+        boolean ko = l == Lang.KO;
+        View b = (View) v[0].getParent();
+        b.setBackground(round(ko ? BLUE_BG : AMBER_BG, 18, ko ? 0xFF1E3A5C : 0xFF4A3510));
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) b.getLayoutParams();
+        lp.gravity = ko ? Gravity.LEFT : Gravity.RIGHT;
+        b.setLayoutParams(lp);
+        v[2].setTextColor(ko ? BLUE_TXT : AMBER_TXT);
+    }
+
+    /**
+     * End of a turn (long silence or second tap): wait briefly (max 2.5 s) for accurate online
+     * pieces still on their way, then deliver; never longer, so the conversation keeps its pace.
+     */
+    private void maybeEndTurn() {
+        if (!autoMode || !turnEndPending) return;
+        if (turn == null) {
+            if (forcedLang != null && !ttsBusy && pendingChunks == 0) stopAuto();
+            return;
+        }
+        boolean waitingOnline = false, waitingOffline = false;
+        for (Piece p : turn.pieces) {
+            if (p.onlinePending) waitingOnline = true;
+            if (!p.online && p.tr.isEmpty() && !p.text.isEmpty()) waitingOffline = true;
+        }
+        long waited = System.currentTimeMillis() - turnEndAt;
+        if ((waitingOnline && waited < 2500) || (waitingOffline && waited < 1500)) {
+            main.removeCallbacks(maybeEndRun);
+            main.postDelayed(maybeEndRun, 150);
+            return;
+        }
+        turnEndPending = false;
+        finishLiveTurn(true);
+        if (forcedLang != null && !ttsBusy) stopAuto();
+    }
+
+    private final Runnable maybeEndRun = () -> guard(this::maybeEndTurn);
+
+    private void finishLiveTurn(boolean speakIt) {
+        final Turn t = turn;
+        if (t == null) return;
+        turn = null;
+        t.finished = true;
+        lastTurnLang = t.lang;
+        if (vosk != null && forcedLang == null) vosk.setExpected(t.lang.other());
+        render(t);
+        String full = t.text.toString();
+        if (!full.isEmpty()) tr.addHistory(t.lang, full);
+        if (speakIt && autoMode && prefs.autoSpeak() && t.best != null && !t.best.isEmpty()) {
+            ttsBusy = true;
+            if (segmenter != null) segmenter.setPaused(true);    // don't hear our own voice
+            liveBubble.setVisibility(View.GONE);
+            setStatus("در حال خواندن ترجمه…", true);
+            if (!speak(t.best, t.lang.other())) onTtsDone();
+        }
     }
 
     private void stopAuto() {
         autoMode = false;
         main.removeCallbacks(turnEndRun);
         main.removeCallbacks(listenAutoRun);
-        if (turn != null) finishTurn(false);
+        main.removeCallbacks(maybeEndRun);
+        if (turn != null) {
+            if (segmenter != null) finishLiveTurn(false);
+            else finishTurn(false);
+        }
         if (speech.isActive()) speech.cancel();
         if (segmenter != null) {
             segmenter.stop();
             segmenter = null;
+        }
+        if (vosk != null) {
+            vosk.stop();
+            vosk = null;
         }
         ttsBusy = false;
         forcedLang = null;
@@ -1025,6 +1311,8 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         }
     }
 
+    private final java.util.HashSet<Lang> ttsWarned = new java.util.HashSet<>();
+
     private boolean speak(String text, Lang lang) {
         if (tts == null || !ttsReady) {
             toast("موتور صدای گوشی آماده نیست");
@@ -1032,7 +1320,12 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         }
         int r = tts.setLanguage(lang.locale);
         if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
-            toast("صدای " + lang.label + " روی گوشی نصب نیست (تنظیمات › زبان › خروجی متن به گفتار)");
+            if (!ttsWarned.contains(lang)) {             // tell once, not on every sentence
+                ttsWarned.add(lang);
+                toast(lang == Lang.FA
+                        ? "موتور صدای این گوشی فارسی ندارد؛ ترجمهٔ فارسی فقط نوشته می‌شود (ترجمهٔ کره‌ای خوانده می‌شود)"
+                        : "صدای " + lang.label + " روی گوشی نصب نیست (تنظیمات › خروجی متن به گفتار)");
+            }
             return false;
         }
         return tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pol" + System.nanoTime()) == TextToSpeech.SUCCESS;
@@ -1556,7 +1849,18 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         c3.addView(apiResult, lpm(-1, -2, 8));
         s.addView(c3, lpm(-1, -2, 14));
 
-        // Offline models
+        // Offline speech recognition (Vosk)
+        LinearLayout cv = card();
+        cv.addView(text("تشخیص گفتار آفلاین (فارسی و کره‌ای)", 16, TEXT, true));
+        cv.addView(text("گوش دادن و نوشتن کلمه‌به‌کلمهٔ صحبت روی خود گوشی؛ بدون اینترنت، بدون برنامهٔ Google و بدون تأخیر. یک بار دانلود (حدود ۱۳۵ مگابایت، بهتر است با Wi-Fi).", 13, MUTED, false), lpm(-1, -2, 6));
+        voskStatus = text(VoskModels.status(this), 13, VoskModels.ready() ? GREEN : MUTED, false);
+        cv.addView(voskStatus, lpm(-1, -2, 8));
+        TextView vdl = button("دانلود / بارگذاری مدل‌های گفتار", AMBER, AMBER_DARK, 12);
+        vdl.setOnClickListener(v -> prepareVosk(true));
+        cv.addView(vdl, lpm(-1, dp(46), 10));
+        s.addView(cv, lpm(-1, -2, 14));
+
+        // Offline translation models
         LinearLayout c4 = card();
         c4.addView(text("مدل‌های ترجمهٔ آفلاین", 16, TEXT, true));
         modelStatus = text("…", 13, MUTED, false);
@@ -1570,8 +1874,9 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         // Help
         LinearLayout c5 = card();
         c5.addView(text("راهنما", 16, TEXT, true));
-        c5.addView(text("• تشخیص گفتار با سرویس گوگلِ خود گوشی انجام می‌شود؛ برنامهٔ Google باید نصب و به‌روز باشد.\n"
-                + "• برای خواندن ترجمهٔ فارسی با صدا، در تنظیمات گوشی بخش «خروجی متن به گفتار» صدای فارسی را نصب کنید (اگر موجود باشد).\n"
+        c5.addView(text("• بهترین حالت: مدل‌های گفتار و ترجمهٔ آفلاین دانلود شده باشند (همیشه کار می‌کند و بدون تأخیر است) و کلید Gemini هم وارد شده باشد (هر جا اینترنت باشد، متن و ترجمه دقیق‌تر می‌شود).\n"
+                + "• اگر سرویس آنلاین شلوغ باشد، اپ خودکار با ترجمهٔ آفلاین ادامه می‌دهد و گفتگو متوقف نمی‌شود.\n"
+                + "• موتور صدای بسیاری از گوشی‌ها فارسی ندارد؛ در این حالت ترجمهٔ فارسی فقط نوشته می‌شود و ترجمهٔ کره‌ای با صدا خوانده می‌شود.\n"
                 + "• حالت «رو در رو»: گوشی را بین خود و طرف مقابل روی میز بگذارید؛ نیمهٔ بالا برای فرد کره‌ای برعکس نمایش داده می‌شود.\n"
                 + "• در محیط شلوغ، گوشی را نزدیک دهان گوینده (حدود ۲۰ سانتی‌متر) بگیرید.", 13, MUTED, false), lpm(-1, -2, 6));
         s.addView(c5, lpm(-1, -2, 14));
@@ -1632,6 +1937,30 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             textTone.setTextColor(fg);
         }
         if (toneSwitch != null && toneSwitch.isChecked() != f) toneSwitch.setChecked(f);
+    }
+
+    private TextView voskStatus;
+
+    /** Offline speech models: load if downloaded; download when asked or on Wi-Fi. */
+    private void prepareVosk(boolean userAsked) {
+        if (VoskModels.ready() || VoskModels.busy()) {
+            if (userAsked && VoskModels.ready()) toast("مدل‌های گفتار آفلاین آماده‌اند ✓");
+            return;
+        }
+        if (!VoskModels.bothDownloaded(this) && !userAsked) {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null || cm.isActiveNetworkMetered()) {
+                setStatus("برای گفتگوی بدون تأخیر و بدون اینترنت: تنظیمات › «تشخیص گفتار آفلاین» › دانلود", false);
+                return;
+            }
+        }
+        VoskModels.prepare(this, (msg, done, ok) -> {
+            if (voskStatus != null) {
+                voskStatus.setText(msg);
+                voskStatus.setTextColor(done && ok ? GREEN : (done ? 0xFFFCA5A5 : MUTED));
+            }
+            if (!autoMode) setStatus(msg, !done || ok);
+        });
     }
 
     private void downloadModels() {
