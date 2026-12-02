@@ -1,6 +1,8 @@
 package com.pol.translator;
 
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.pm.ResolveInfo;
 import android.content.Intent;
 import android.media.AudioFormat;
 import android.os.Build;
@@ -9,10 +11,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.speech.RecognitionListener;
+import android.speech.RecognitionService;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 
 import java.util.ArrayList;
+import java.util.List;
 
 /** Streaming speech recognition (partial results while the person is still talking). */
 final class SpeechEngine implements RecognitionListener {
@@ -24,6 +28,8 @@ final class SpeechEngine implements RecognitionListener {
         void onLevel(float level);
         void onIdle();
         void onMessage(String message);
+        /** The in-app recognizer can't work on this phone: switch to Google's voice window. */
+        void onNeedCompat(Lang lang);
     }
 
     private final Context ctx;
@@ -38,15 +44,43 @@ final class SpeechEngine implements RecognitionListener {
     private boolean usedAdvanced;
     private boolean gotResult;
     private boolean advancedBroken;
+    private int hardFailures;
+    private ComponentName service;
 
     SpeechEngine(Context ctx, Prefs prefs, Listener l) {
         this.ctx = ctx;
         this.prefs = prefs;
         this.l = l;
+        service = findGoogleService(ctx);
+    }
+
+    /** Prefer Google's recognizer (e.g. on Samsung the default one may not know Persian). */
+    private static ComponentName findGoogleService(Context ctx) {
+        try {
+            List<ResolveInfo> list = ctx.getPackageManager()
+                    .queryIntentServices(new Intent(RecognitionService.SERVICE_INTERFACE), 0);
+            ComponentName fallback = null;
+            for (ResolveInfo ri : list) {
+                if (ri.serviceInfo == null) continue;
+                String pkg = ri.serviceInfo.packageName;
+                ComponentName cn = new ComponentName(pkg, ri.serviceInfo.name);
+                if ("com.google.android.googlequicksearchbox".equals(pkg)) return cn;
+                if (fallback == null && pkg.contains("google")) fallback = cn;
+            }
+            return fallback;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    String serviceName() {
+        if (service == null) return "پیش‌فرض گوشی";
+        return "com.google.android.googlequicksearchbox".equals(service.getPackageName())
+                ? "Google" : service.getPackageName();
     }
 
     boolean available() {
-        return SpeechRecognizer.isRecognitionAvailable(ctx);
+        return service != null || SpeechRecognizer.isRecognitionAvailable(ctx);
     }
 
     boolean isActive() {
@@ -67,7 +101,9 @@ final class SpeechEngine implements RecognitionListener {
         gotResult = false;
         usedAdvanced = false;
         if (rec == null) {
-            rec = SpeechRecognizer.createSpeechRecognizer(ctx);
+            rec = service != null
+                    ? SpeechRecognizer.createSpeechRecognizer(ctx, service)
+                    : SpeechRecognizer.createSpeechRecognizer(ctx);
             rec.setRecognitionListener(this);
         }
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
@@ -105,7 +141,14 @@ final class SpeechEngine implements RecognitionListener {
             }
         }
         active = true;
-        rec.startListening(i);
+        try {
+            rec.startListening(i);
+        } catch (Exception e) {
+            active = false;
+            cleanupPipe();
+            l.onNeedCompat(language);
+            return;
+        }
         l.onListening(language);
     }
 
@@ -184,13 +227,23 @@ final class SpeechEngine implements RecognitionListener {
             main.postDelayed(() -> start(lg), 150);
             return;
         }
-        l.onMessage(errorText(error));
+        boolean hard = error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_SERVER
+                || error == SpeechRecognizer.ERROR_AUDIO || error == 10 /* TOO_MANY_REQUESTS */
+                || error == 11 /* SERVER_DISCONNECTED */ || error == 12 || error == 13;
+        if (hard) hardFailures++;
         l.onIdle();
+        if (hard && (hardFailures >= 2 || error == 12 || error == 13)) {
+            hardFailures = 0;
+            l.onNeedCompat(lg);
+            return;
+        }
+        l.onMessage(errorText(error));
     }
 
     @Override
     public void onResults(Bundle results) {
         gotResult = true;
+        hardFailures = 0;
         active = false;
         cleanupPipe();
         ArrayList<String> r = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);

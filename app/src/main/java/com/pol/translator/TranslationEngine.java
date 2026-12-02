@@ -118,8 +118,12 @@ public final class TranslationEngine {
                 final String r = callClaude("안녕하세요, 만나서 반갑습니다.", Lang.KO, key);
                 main.post(() -> cb.onResult(r, true));
             } catch (Exception e) {
-                final String m = e.getMessage();
-                main.post(() -> cb.onError(m == null ? "خطای ناشناخته" : m));
+                String m = e.getMessage();
+                if (e instanceof java.net.UnknownHostException) m = "به سرور وصل نشد؛ اینترنت یا آدرس سرویس را بررسی کنید";
+                else if (e instanceof java.net.SocketTimeoutException) m = "سرور جواب نداد (زمان تمام شد)";
+                else if (m == null) m = e.getClass().getSimpleName();
+                final String fm = m;
+                main.post(() -> cb.onError(fm));
             }
         });
     }
@@ -178,7 +182,8 @@ public final class TranslationEngine {
         msgs.put(m);
         body.put("messages", msgs);
 
-        HttpURLConnection c = (HttpURLConnection) new URL("https://api.anthropic.com/v1/messages").openConnection();
+        String base = prefs.baseUrl();
+        HttpURLConnection c = (HttpURLConnection) new URL(base + "/v1/messages").openConnection();
         try {
             c.setRequestMethod("POST");
             c.setConnectTimeout(8000);
@@ -186,6 +191,10 @@ public final class TranslationEngine {
             c.setDoOutput(true);
             c.setRequestProperty("content-type", "application/json");
             c.setRequestProperty("x-api-key", key);
+            if (!base.contains("api.anthropic.com")) {
+                // Anthropic-compatible providers (z.ai/GLM, proxies) usually expect a Bearer token.
+                c.setRequestProperty("Authorization", "Bearer " + key);
+            }
             c.setRequestProperty("anthropic-version", "2023-06-01");
             byte[] data = body.toString().getBytes(StandardCharsets.UTF_8);
             OutputStream os = c.getOutputStream();
@@ -195,7 +204,7 @@ public final class TranslationEngine {
             int code = c.getResponseCode();
             String resp = readAll(code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream());
             if (code < 200 || code >= 300) {
-                throw new IOException("HTTP " + code + " " + shortError(resp));
+                throw new IOException(explain(code, shortError(resp)));
             }
             JSONObject j = new JSONObject(resp);
             JSONArray content = j.getJSONArray("content");
@@ -210,6 +219,19 @@ public final class TranslationEngine {
         } finally {
             c.disconnect();
         }
+    }
+
+    private static String explain(int code, String msg) {
+        String hint;
+        if (code == 401) hint = "کلید نامعتبر است یا مال این سرویس نیست. اگر کلید GLM/z.ai دارید، دکمهٔ «GLM (z.ai)» را بزنید.";
+        else if (code == 403) hint = "این کلید اجازهٔ دسترسی به این مدل را ندارد.";
+        else if (code == 404) hint = "آدرس سرویس یا نام مدل اشتباه است.";
+        else if (code == 400 && msg.toLowerCase().contains("credit")) hint = "اعتبار حساب API کافی نیست.";
+        else if (code == 400) hint = "درخواست رد شد؛ معمولاً نام مدل اشتباه است.";
+        else if (code == 429) hint = "تعداد درخواست‌ها زیاد است یا سهمیهٔ حساب تمام شده.";
+        else if (code >= 500) hint = "سرور سرویس موقتاً در دسترس نیست.";
+        else hint = "خطای سرویس.";
+        return hint + "\n(HTTP " + code + ": " + msg + ")";
     }
 
     private static String shortError(String resp) {

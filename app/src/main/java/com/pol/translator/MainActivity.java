@@ -2,9 +2,11 @@ package com.pol.translator;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
@@ -15,6 +17,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
 import android.text.Editable;
 import android.text.InputType;
@@ -32,6 +35,8 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.ArrayList;
+
 public class MainActivity extends Activity implements SpeechEngine.Listener, TextToSpeech.OnInitListener {
 
     static final int BG = 0xFF0E141B, SURF = 0xFF17212B, BORDER = 0xFF2A3744,
@@ -41,6 +46,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             GREEN = 0xFF4ADE80, NAV = 0xFF121B24;
 
     private static final int REQ_MIC = 7;
+    private static final int REQ_VOICE = 8;
     private static final String OUT_HINT = "ترجمه اینجا نمایش داده می‌شود";
 
     interface BoolSetter {
@@ -54,6 +60,10 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     private TextToSpeech tts;
     private boolean ttsReady;
     private Lang pendingLang;
+    private Lang compatLang = Lang.FA;
+    private Switch compatSwitch;
+    private TextView apiResult;
+    private EditText baseInput;
     private int partialSeq = 0;
 
     private final View[] screens = new View[4];
@@ -156,6 +166,10 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     // ------------------------------------------------------------------ speech flow
 
     private void onMic(Lang l) {
+        if (prefs.compatVoice()) {
+            startCompat(l);
+            return;
+        }
         if (speech.isActive()) {
             if (speech.lang() == l) {
                 speech.stop();
@@ -170,6 +184,45 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         }
         if (tts != null) tts.stop();
         speech.start(l);
+    }
+
+    @Override
+    public void onNeedCompat(Lang l) {
+        prefs.setCompatVoice(true);
+        if (compatSwitch != null) compatSwitch.setChecked(true);
+        toast("تشخیص گفتار داخل اپ روی این گوشی کار نکرد؛ «حالت سازگار» فعال شد. دوباره صحبت کنید.");
+        startCompat(l);
+    }
+
+    /** Google's own voice-input window: works on every phone with the Google app. */
+    private void startCompat(Lang l) {
+        compatLang = l;
+        if (tts != null) tts.stop();
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, l.tag);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, l.tag);
+        i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        i.putExtra(RecognizerIntent.EXTRA_PROMPT, l == Lang.KO ? "말씀하세요" : "صحبت کنید");
+        try {
+            startActivityForResult(i, REQ_VOICE);
+        } catch (ActivityNotFoundException e) {
+            toast("برای تشخیص گفتار، برنامهٔ Google را از Play Store نصب یا به‌روز کنید");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_VOICE) return;
+        if (resultCode == RESULT_OK && data != null) {
+            ArrayList<String> r = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (r != null && !r.isEmpty() && r.get(0) != null && !r.get(0).trim().isEmpty()) {
+                onFinal(compatLang, r.get(0).trim());
+                return;
+            }
+        }
+        toast("صدایی دریافت نشد");
     }
 
     @Override
@@ -604,49 +657,84 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         // Noise and voice
         LinearLayout c2 = card();
         c2.addView(text("کاهش نویز و صدا", 16, TEXT, true));
-        addSwitch(c2, "حذف نویز پیشرفته",
-                "فیلتر نویز محیط، حذف پژواک، و تشخیص سریع پایان جمله (اندروید ۱۳ به بالا؛ در گوشی‌های قدیمی‌تر حذف نویز خود سرویس گوگل استفاده می‌شود)",
+        compatSwitch = addSwitch(c2, "حالت سازگار تشخیص گفتار",
+                "اگر صدا گرفته نمی‌شود روشن کنید: پنجرهٔ صوتی گوگل باز می‌شود. روی همهٔ گوشی‌ها کار می‌کند، ولی متن زنده هنگام صحبت ندارد.",
+                prefs.compatVoice(), prefs::setCompatVoice);
+        addSwitch(c2, "حذف نویز پیشرفته (آزمایشی)",
+                "فیلتر نویز محیط، حذف پژواک و تشخیص سریع پایان جمله (اندروید ۱۳ به بالا). اگر بعد از روشن کردن صدا گرفته نشد، خاموشش کنید.",
                 prefs.advancedNoise(), v -> {
                     prefs.setAdvancedNoise(v);
                     refreshChips();
                 });
         addSwitch(c2, "پخش خودکار ترجمه", "ترجمه با صدای بلند برای طرف مقابل خوانده شود", prefs.autoSpeak(), prefs::setAutoSpeak);
         addSwitch(c2, "کره‌ای مؤدبانه (존댓말)", "مناسب صحبت با غریبه‌ها، اداره، پزشک و محیط کار", prefs.formal(), prefs::setFormal);
+        c2.addView(text("سرویس گفتار: " + speech.serviceName(), 12, MUTED, false), lpm(-1, -2, 12));
         s.addView(c2, lpm(-1, -2, 14));
 
-        // Claude
+        // AI translation (Claude or any Anthropic-compatible service such as z.ai GLM)
         LinearLayout c3 = card();
-        c3.addView(text("ترجمهٔ دقیق با هوش مصنوعی Claude (اختیاری)", 16, TEXT, true));
-        c3.addView(text("بدون کلید، همه‌چیز با مدل آفلاین گوشی ترجمه می‌شود (سریع، ولی ساده‌تر). با کلید API از console.anthropic.com، ترجمهٔ نهایی هر جمله با توجه به ادامهٔ گفتگو و سطح ادب کره‌ای انجام می‌شود.", 13, MUTED, false), lpm(-1, -2, 6));
-        keyInput = input("کلید API (sk-ant-…)", prefs.apiKey());
+        c3.addView(text("ترجمهٔ دقیق با هوش مصنوعی (اختیاری)", 16, TEXT, true));
+        c3.addView(text("بدون کلید، همه‌چیز با مدل آفلاین گوشی ترجمه می‌شود (سریع، ولی ساده‌تر). با کلید API، ترجمهٔ نهایی هر جمله با توجه به ادامهٔ گفتگو دقیق‌تر می‌شود. سرویس کلیدتان را انتخاب کنید:", 13, MUTED, false), lpm(-1, -2, 6));
+        LinearLayout presets = hbox();
+        TextView pClaude = button("Claude (Anthropic)", BG, SOFT, 11);
+        TextView pGlm = button("GLM (z.ai)", BG, SOFT, 11);
+        pClaude.setBackground(ripple(round(BG, 11, BORDER)));
+        pGlm.setBackground(ripple(round(BG, 11, BORDER)));
+        pClaude.setOnClickListener(v -> {
+            baseInput.setText("https://api.anthropic.com");
+            modelInput.setText("claude-haiku-5-5");
+        });
+        pGlm.setOnClickListener(v -> {
+            baseInput.setText("https://api.z.ai/api/anthropic");
+            modelInput.setText("glm-4.5-air");
+        });
+        presets.addView(pClaude, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        LinearLayout.LayoutParams pg = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        pg.setMarginStart(dp(8));
+        presets.addView(pGlm, pg);
+        c3.addView(presets, lpm(-1, -2, 10));
+        c3.addView(text("آدرس سرویس", 12, MUTED, false), lpm(-1, -2, 10));
+        baseInput = input("https://api.anthropic.com", prefs.baseUrl());
+        c3.addView(baseInput, lpm(-1, dp(48), 4));
+        c3.addView(text("نام مدل", 12, MUTED, false), lpm(-1, -2, 8));
+        modelInput = input("claude-haiku-5-5", prefs.model());
+        c3.addView(modelInput, lpm(-1, dp(48), 4));
+        c3.addView(text("کلید API", 12, MUTED, false), lpm(-1, -2, 8));
+        keyInput = input("کلید را اینجا بچسبانید", prefs.apiKey());
         keyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        c3.addView(keyInput, lpm(-1, dp(48), 10));
-        modelInput = input("مدل", prefs.model());
-        c3.addView(modelInput, lpm(-1, dp(48), 8));
-        TextView save = button("ذخیره و آزمایش کلید", AMBER, AMBER_DARK, 12);
+        c3.addView(keyInput, lpm(-1, dp(48), 4));
+        TextView save = button("ذخیره و آزمایش", AMBER, AMBER_DARK, 12);
+        apiResult = text("", 13, MUTED, false);
+        apiResult.setTextIsSelectable(true);
         save.setOnClickListener(v -> {
-            prefs.setApiKey(keyInput.getText().toString());
+            prefs.setBaseUrl(baseInput.getText().toString());
             prefs.setModel(modelInput.getText().toString());
+            prefs.setApiKey(keyInput.getText().toString());
             refreshSettings();
             hideKeyboard();
             if (prefs.apiKey().isEmpty()) {
-                toast("کلید حذف شد؛ ترجمه فقط آفلاین انجام می‌شود");
+                apiResult.setTextColor(MUTED);
+                apiResult.setText("کلیدی وارد نشده؛ ترجمه فقط آفلاین انجام می‌شود.");
                 return;
             }
-            toast("در حال آزمایش…");
+            apiResult.setTextColor(MUTED);
+            apiResult.setText("در حال آزمایش…");
             tr.testKey(new TranslationEngine.Callback() {
                 @Override
                 public void onResult(String r, boolean llm) {
-                    toast("کلید کار می‌کند ✓  نمونه: " + r);
+                    apiResult.setTextColor(GREEN);
+                    apiResult.setText("کلید کار می‌کند ✓\nنمونه: «안녕하세요, 만나서 반갑습니다.» ← " + r);
                 }
 
                 @Override
                 public void onError(String m) {
-                    toast("کلید کار نکرد: " + m);
+                    apiResult.setTextColor(0xFFFCA5A5);
+                    apiResult.setText("کار نکرد:\n" + m);
                 }
             });
         });
-        c3.addView(save, lpm(-1, dp(46), 10));
+        c3.addView(save, lpm(-1, dp(46), 12));
+        c3.addView(apiResult, lpm(-1, -2, 8));
         s.addView(c3, lpm(-1, -2, 14));
 
         // Offline models
@@ -829,7 +917,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         return e;
     }
 
-    private void addSwitch(LinearLayout parent, String title, String desc, boolean checked, final BoolSetter setter) {
+    private Switch addSwitch(LinearLayout parent, String title, String desc, boolean checked, final BoolSetter setter) {
         LinearLayout row = hbox();
         LinearLayout texts = vbox();
         texts.addView(text(title, 14, TEXT, false));
@@ -843,6 +931,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         sp.setMarginStart(dp(10));
         row.addView(sw, sp);
         parent.addView(row, lpm(-1, -2, 12));
+        return sw;
     }
 
     private void limit(TextView t, int lines) {

@@ -10,15 +10,24 @@ android {
         applicationId "com.pol.translator"
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "1.1"
+    }
+
+    // A fixed key so every new version installs over the previous one.
+    signingConfigs {
+        pol {
+            storeFile file('pol-release.jks')
+            storePassword 'polpol123'
+            keyAlias 'pol'
+            keyPassword 'polpol123'
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
-            // Signed with the debug key so the APK installs directly on a phone.
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.pol
         }
     }
 

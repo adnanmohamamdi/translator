@@ -18,8 +18,23 @@ public final class Prefs {
     public int mode() { return sp.getInt("mode", MODE_BALANCED); }
     public void setMode(int m) { sp.edit().putInt("mode", m).apply(); }
 
-    public boolean advancedNoise() { return sp.getBoolean("advanced_noise", true); }
-    public void setAdvancedNoise(boolean v) { sp.edit().putBoolean("advanced_noise", v).apply(); }
+    // Off by default: some phones' speech services silently ignore the cleaned audio stream.
+    public boolean advancedNoise() { return sp.getBoolean("advanced_noise_v2", false); }
+    public void setAdvancedNoise(boolean v) { sp.edit().putBoolean("advanced_noise_v2", v).apply(); }
+
+    /** Use Google's own voice-input window (works on every phone, but no live text). */
+    public boolean compatVoice() { return sp.getBoolean("compat_voice", false); }
+    public void setCompatVoice(boolean v) { sp.edit().putBoolean("compat_voice", v).apply(); }
+
+    /** Anthropic-compatible endpoint: Claude by default; also works with e.g. z.ai (GLM). */
+    public String baseUrl() {
+        String u = sp.getString("base_url", "").trim();
+        if (u.isEmpty()) u = "https://api.anthropic.com";
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        if (u.endsWith("/v1/messages")) u = u.substring(0, u.length() - "/v1/messages".length());
+        return u;
+    }
+    public void setBaseUrl(String v) { sp.edit().putString("base_url", v == null ? "" : v.trim()).apply(); }
 
     public boolean autoSpeak() { return sp.getBoolean("auto_speak", true); }
     public void setAutoSpeak(boolean v) { sp.edit().putBoolean("auto_speak", v).apply(); }
@@ -27,7 +42,11 @@ public final class Prefs {
     public boolean formal() { return sp.getBoolean("formal", true); }
     public void setFormal(boolean v) { sp.edit().putBoolean("formal", v).apply(); }
 
-    public String apiKey() { return sp.getString("api_key", "").trim(); }
+    public String apiKey() {
+        String k = sp.getString("api_key", "").replaceAll("\\s+", "");
+        if (k.regionMatches(true, 0, "Bearer", 0, 6)) k = k.substring(6);
+        return k;
+    }
     public void setApiKey(String v) { sp.edit().putString("api_key", v == null ? "" : v.trim()).apply(); }
 
     public String model() {
