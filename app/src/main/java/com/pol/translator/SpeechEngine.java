@@ -1,0 +1,236 @@
+package com.pol.translator;
+
+import android.content.Context;
+import android.content.Intent;
+import android.media.AudioFormat;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+
+import java.util.ArrayList;
+
+/** Streaming speech recognition (partial results while the person is still talking). */
+final class SpeechEngine implements RecognitionListener {
+
+    interface Listener {
+        void onListening(Lang lang);
+        void onPartial(Lang lang, String text);
+        void onFinal(Lang lang, String text);
+        void onLevel(float level);
+        void onIdle();
+        void onMessage(String message);
+    }
+
+    private final Context ctx;
+    private final Prefs prefs;
+    private final Listener l;
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    private SpeechRecognizer rec;
+    private NoisePipe pipe;
+    private Lang lang = Lang.FA;
+    private boolean active;
+    private boolean usedAdvanced;
+    private boolean gotResult;
+    private boolean advancedBroken;
+
+    SpeechEngine(Context ctx, Prefs prefs, Listener l) {
+        this.ctx = ctx;
+        this.prefs = prefs;
+        this.l = l;
+    }
+
+    boolean available() {
+        return SpeechRecognizer.isRecognitionAvailable(ctx);
+    }
+
+    boolean isActive() {
+        return active;
+    }
+
+    Lang lang() {
+        return lang;
+    }
+
+    boolean advancedActive() {
+        return Build.VERSION.SDK_INT >= 33 && prefs.advancedNoise() && !advancedBroken;
+    }
+
+    void start(Lang language) {
+        cancel();
+        lang = language;
+        gotResult = false;
+        usedAdvanced = false;
+        if (rec == null) {
+            rec = SpeechRecognizer.createSpeechRecognizer(ctx);
+            rec.setRecognitionListener(this);
+        }
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.tag);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.tag);
+        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.getPackageName());
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, prefs.silenceMs());
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, prefs.silenceMs());
+
+        if (advancedActive()) {
+            try {
+                pipe = new NoisePipe(prefs.silenceMs(), new NoisePipe.Listener() {
+                    @Override
+                    public void onLevel(float level) {
+                        l.onLevel(level);
+                    }
+
+                    @Override
+                    public void onAutoEnd() {
+                        if (active && rec != null) rec.stopListening();
+                    }
+                });
+                ParcelFileDescriptor fd = pipe.start();
+                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, fd);
+                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1);
+                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
+                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, NoisePipe.RATE);
+                usedAdvanced = true;
+            } catch (Exception e) {
+                cleanupPipe();
+                advancedBroken = true;
+            }
+        }
+        active = true;
+        rec.startListening(i);
+        l.onListening(language);
+    }
+
+    /** Finish the sentence now and deliver the final result. */
+    void stop() {
+        if (rec != null && active) rec.stopListening();
+        if (pipe != null) pipe.stop();
+    }
+
+    /** Abort without a result. */
+    void cancel() {
+        if (rec != null && active) rec.cancel();
+        cleanupPipe();
+        active = false;
+    }
+
+    void destroy() {
+        cancel();
+        if (rec != null) {
+            rec.destroy();
+            rec = null;
+        }
+    }
+
+    private void cleanupPipe() {
+        if (pipe != null) {
+            pipe.stop();
+            pipe.closeRead();
+            pipe = null;
+        }
+    }
+
+    @Override
+    public void onReadyForSpeech(Bundle params) {
+    }
+
+    @Override
+    public void onBeginningOfSpeech() {
+    }
+
+    @Override
+    public void onRmsChanged(float rmsdB) {
+        if (!usedAdvanced) l.onLevel(Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f)));
+    }
+
+    @Override
+    public void onBufferReceived(byte[] buffer) {
+    }
+
+    @Override
+    public void onEndOfSpeech() {
+        if (pipe != null) pipe.stop();
+    }
+
+    @Override
+    public void onError(int error) {
+        if (!active) return;
+        boolean wasAdvanced = usedAdvanced;
+        final Lang lg = lang;
+        active = false;
+        cleanupPipe();
+        if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT) {
+            if (rec != null) {
+                rec.destroy();
+                rec = null;
+            }
+        }
+        if (wasAdvanced && !gotResult
+                && error != SpeechRecognizer.ERROR_NO_MATCH
+                && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                && error != SpeechRecognizer.ERROR_NETWORK
+                && error != SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+            advancedBroken = true;
+            l.onMessage("حذف نویز پیشرفته با سرویس گفتار این گوشی سازگار نبود؛ حالت استاندارد فعال شد");
+            main.postDelayed(() -> start(lg), 150);
+            return;
+        }
+        l.onMessage(errorText(error));
+        l.onIdle();
+    }
+
+    @Override
+    public void onResults(Bundle results) {
+        gotResult = true;
+        active = false;
+        cleanupPipe();
+        ArrayList<String> r = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        String t = (r != null && !r.isEmpty()) ? r.get(0) : "";
+        if (t != null && !t.trim().isEmpty()) l.onFinal(lang, t.trim());
+        else l.onMessage("صدایی تشخیص داده نشد");
+        l.onIdle();
+    }
+
+    @Override
+    public void onPartialResults(Bundle partialResults) {
+        ArrayList<String> r = partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        if (r != null && !r.isEmpty() && r.get(0) != null && !r.get(0).trim().isEmpty()) {
+            gotResult = true;
+            l.onPartial(lang, r.get(0).trim());
+        }
+    }
+
+    @Override
+    public void onEvent(int eventType, Bundle params) {
+    }
+
+    private String errorText(int error) {
+        switch (error) {
+            case SpeechRecognizer.ERROR_NETWORK:
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
+                return "اینترنت ضعیف است؛ تشخیص گفتار به اینترنت یا بستهٔ آفلاین گوگل نیاز دارد";
+            case SpeechRecognizer.ERROR_NO_MATCH:
+                return "متوجه نشدم؛ لطفاً دوباره و واضح‌تر بگویید";
+            case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
+                return "صدایی شنیده نشد";
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
+                return "اجازهٔ میکروفون لازم است";
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
+                return "سرویس گفتار مشغول است؛ دوباره امتحان کنید";
+            case 12: // ERROR_LANGUAGE_NOT_SUPPORTED
+            case 13: // ERROR_LANGUAGE_UNAVAILABLE
+                return "زبان " + lang.label + " در سرویس گفتار این گوشی در دسترس نیست؛ برنامهٔ Google را به‌روز کنید";
+            default:
+                return "خطای تشخیص گفتار (" + error + ")؛ دوباره امتحان کنید";
+        }
+    }
+}

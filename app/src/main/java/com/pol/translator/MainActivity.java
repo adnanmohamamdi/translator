@@ -1,0 +1,882 @@
+package com.pol.translator;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.tts.TextToSpeech;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+public class MainActivity extends Activity implements SpeechEngine.Listener, TextToSpeech.OnInitListener {
+
+    static final int BG = 0xFF0E141B, SURF = 0xFF17212B, BORDER = 0xFF2A3744,
+            TEXT = 0xFFF1F5F9, MUTED = 0xFF9FB0C0, SOFT = 0xFFCBD5E1,
+            AMBER = 0xFFF5A524, AMBER_BG = 0xFF2A1F0B, AMBER_TXT = 0xFFF7C46A, AMBER_DARK = 0xFF1A1206,
+            BLUE = 0xFF5AA9FF, BLUE_BG = 0xFF0D2238, BLUE_TXT = 0xFF9CC9FF, BLUE_DARK = 0xFF06121F,
+            GREEN = 0xFF4ADE80, NAV = 0xFF121B24;
+
+    private static final int REQ_MIC = 7;
+    private static final String OUT_HINT = "ترجمه اینجا نمایش داده می‌شود";
+
+    interface BoolSetter {
+        void set(boolean v);
+    }
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private Prefs prefs;
+    private TranslationEngine tr;
+    private SpeechEngine speech;
+    private TextToSpeech tts;
+    private boolean ttsReady;
+    private Lang pendingLang;
+    private int partialSeq = 0;
+
+    private final View[] screens = new View[4];
+    private final TextView[] navItems = new TextView[4];
+
+    // conversation
+    private ScrollView msgScroll;
+    private LinearLayout msgList;
+    private TextView emptyHint, statusText, chipMode, chipNoise;
+    private LinearLayout liveBubble;
+    private TextView liveOrig, liveTrans;
+    private LevelView level;
+    private TextView btnFa, btnKo;
+
+    // face to face
+    private TextView faceTopMain, faceTopSub, faceBottomMain, faceBottomSub, faceBtnKo, faceBtnFa;
+    private LevelView faceLevel;
+
+    // text
+    private Lang textFrom = Lang.FA;
+    private EditText textInput;
+    private TextView textOutput, textOutLabel, textDir;
+    private final Runnable textRun = this::quickText;
+
+    // settings
+    private final TextView[] modeBtns = new TextView[3];
+    private TextView modeDesc, modelStatus;
+    private EditText keyInput, modelInput;
+
+    // ------------------------------------------------------------------ lifecycle
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = new Prefs(this);
+        tr = new TranslationEngine(prefs);
+        speech = new SpeechEngine(this, prefs, this);
+        tts = new TextToSpeech(this, this);
+
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(NAV);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
+        root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+
+        FrameLayout content = new FrameLayout(this);
+        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
+        screens[0] = buildConversation();
+        screens[1] = buildFace();
+        screens[2] = buildText();
+        screens[3] = buildSettings();
+        for (View s : screens) content.addView(s, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(buildNav(), new LinearLayout.LayoutParams(-1, dp(64)));
+
+        setContentView(root);
+        show(0);
+        downloadModels();
+        if (!speech.available()) {
+            setStatus("سرویس تشخیص گفتار پیدا نشد؛ برنامهٔ Google را نصب یا به‌روز کنید", false);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (speech.isActive()) {
+            speech.cancel();
+            onIdle();
+        }
+        if (tts != null) tts.stop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        speech.destroy();
+        if (tts != null) tts.shutdown();
+        tr.close();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onInit(int status) {
+        ttsReady = status == TextToSpeech.SUCCESS;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_MIC) return;
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED && pendingLang != null) {
+            speech.start(pendingLang);
+        } else {
+            toast("بدون اجازهٔ میکروفون، ترجمهٔ صوتی ممکن نیست");
+        }
+        pendingLang = null;
+    }
+
+    // ------------------------------------------------------------------ speech flow
+
+    private void onMic(Lang l) {
+        if (speech.isActive()) {
+            if (speech.lang() == l) {
+                speech.stop();
+                return;
+            }
+            speech.cancel();
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingLang = l;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            return;
+        }
+        if (tts != null) tts.stop();
+        speech.start(l);
+    }
+
+    @Override
+    public void onListening(Lang l) {
+        boolean ko = l == Lang.KO;
+        setMicUi(l);
+        liveOrig.setText("");
+        liveTrans.setText("");
+        liveBubble.setBackground(round(ko ? 0xFF0B1A2B : 0xFF17130B, 18, ko ? 0xFF2F5A8A : 0xFF6B4A12));
+        liveBubble.setVisibility(View.VISIBLE);
+        level.setColor(ko ? BLUE : AMBER);
+        faceLevel.setColor(ko ? BLUE : AMBER);
+        setStatus("در حال شنیدن (" + l.label + ")… برای پایان، دوباره بزنید", true);
+    }
+
+    @Override
+    public void onPartial(final Lang l, final String text) {
+        liveOrig.setText(text);
+        updateFace(l, text, null);
+        final int seq = ++partialSeq;
+        tr.translateQuick(text, l, new TranslationEngine.Callback() {
+            @Override
+            public void onResult(String r, boolean llm) {
+                if (seq != partialSeq) return;
+                liveTrans.setText(r);
+                updateFace(l, text, r);
+            }
+
+            @Override
+            public void onError(String m) {
+            }
+        });
+    }
+
+    @Override
+    public void onFinal(final Lang l, final String text) {
+        partialSeq++;
+        liveBubble.setVisibility(View.GONE);
+        final TextView[] v = addBubble(l, text);
+        updateFace(l, text, null);
+        setStatus("در حال ترجمه…", true);
+        tr.translateFinal(text, l, false, new TranslationEngine.Callback() {
+            @Override
+            public void onResult(String r, boolean llm) {
+                v[0].setText(r);
+                v[1].setText(l.label + (llm ? "  ·  ترجمهٔ دقیق" : "  ·  ترجمهٔ آفلاین"));
+                tr.addHistory(l, text);
+                updateFace(l, text, r);
+                scrollDown();
+                setStatus("آماده", true);
+                if (prefs.autoSpeak()) speak(r, l.other());
+            }
+
+            @Override
+            public void onError(String m) {
+                v[0].setText("(ترجمه انجام نشد)");
+                setStatus(m, false);
+            }
+        });
+    }
+
+    @Override
+    public void onLevel(float f) {
+        level.push(f);
+        faceLevel.push(f);
+    }
+
+    @Override
+    public void onIdle() {
+        setMicUi(null);
+        liveBubble.setVisibility(View.GONE);
+        level.clear();
+        faceLevel.clear();
+        if (statusText.getText().toString().startsWith("در حال شنیدن")) setStatus("آماده", true);
+    }
+
+    @Override
+    public void onMessage(String message) {
+        toast(message);
+    }
+
+    private void setMicUi(Lang active) {
+        btnFa.setText(active == Lang.FA ? "توقف" : "فارسی");
+        btnKo.setText(active == Lang.KO ? "توقف" : "한국어");
+        faceBtnFa.setText(active == Lang.FA ? "توقف" : "به فارسی صحبت کنید");
+        faceBtnKo.setText(active == Lang.KO ? "정지" : "한국어로 말하기");
+        float faA = active == null || active == Lang.FA ? 1f : 0.45f;
+        float koA = active == null || active == Lang.KO ? 1f : 0.45f;
+        btnFa.setAlpha(faA);
+        faceBtnFa.setAlpha(faA);
+        btnKo.setAlpha(koA);
+        faceBtnKo.setAlpha(koA);
+    }
+
+    private void updateFace(Lang from, String original, String translation) {
+        String ko = from == Lang.KO ? original : translation;
+        String fa = from == Lang.FA ? original : translation;
+        if (ko != null) {
+            faceTopMain.setText(ko);
+            faceBottomSub.setText(ko);
+        }
+        if (fa != null) {
+            faceBottomMain.setText(fa);
+            faceTopSub.setText(fa);
+        }
+    }
+
+    private void speak(String text, Lang lang) {
+        if (tts == null || !ttsReady) {
+            toast("موتور صدای گوشی آماده نیست");
+            return;
+        }
+        int r = tts.setLanguage(lang.locale);
+        if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+            toast("صدای " + lang.label + " روی گوشی نصب نیست (تنظیمات › زبان › خروجی متن به گفتار)");
+            return;
+        }
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pol" + System.nanoTime());
+    }
+
+    // ------------------------------------------------------------------ screens
+
+    private View buildConversation() {
+        LinearLayout s = vbox();
+        s.setPadding(dp(16), dp(16), dp(16), 0);
+
+        LinearLayout head = hbox();
+        head.addView(text("پُل", 26, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1f));
+        chipMode = chip();
+        chipNoise = chip();
+        head.addView(chipMode);
+        LinearLayout.LayoutParams cp = lp(-2, -2);
+        cp.setMarginStart(dp(6));
+        head.addView(chipNoise, cp);
+        s.addView(head);
+
+        statusText = text("آماده", 13, MUTED, false);
+        s.addView(statusText, lpm(-1, -2, 4));
+
+        msgScroll = new ScrollView(this);
+        msgList = vbox();
+        msgList.setPadding(0, dp(4), 0, dp(12));
+        msgScroll.addView(msgList);
+        emptyHint = text("یکی از دکمه‌های میکروفون را بزنید و صحبت کنید.\nترجمه همزمان با صحبت نمایش داده می‌شود.\nروی هر پیام بزنید تا دوباره خوانده شود؛ برای کپی، نگه دارید.", 15, MUTED, false);
+        emptyHint.setGravity(Gravity.CENTER);
+        msgList.addView(emptyHint, lpm(-1, -2, 60));
+        s.addView(msgScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        liveBubble = vbox();
+        liveBubble.setPadding(dp(14), dp(10), dp(14), dp(12));
+        liveBubble.addView(text("در حال شنیدن و ترجمهٔ همزمان…", 11, MUTED, false));
+        liveOrig = text("", 14, BLUE_TXT, false);
+        liveTrans = text("", 17, TEXT, false);
+        liveBubble.addView(liveOrig, lpm(-1, -2, 4));
+        liveBubble.addView(liveTrans, lpm(-1, -2, 4));
+        liveBubble.setVisibility(View.GONE);
+        s.addView(liveBubble, lpm(-1, -2, 4));
+
+        level = new LevelView(this, BLUE);
+        s.addView(level, lpm(-1, dp(26), 8));
+
+        LinearLayout row = hbox();
+        btnFa = button("فارسی", AMBER, AMBER_DARK, 22);
+        btnKo = button("한국어", BLUE, BLUE_DARK, 22);
+        btnFa.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        btnKo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        btnFa.setOnClickListener(v -> onMic(Lang.FA));
+        btnKo.setOnClickListener(v -> onMic(Lang.KO));
+        row.addView(btnFa, new LinearLayout.LayoutParams(0, dp(68), 1f));
+        LinearLayout.LayoutParams br = new LinearLayout.LayoutParams(0, dp(68), 1f);
+        br.setMarginStart(dp(12));
+        row.addView(btnKo, br);
+        LinearLayout.LayoutParams rp = lpm(-1, -2, 8);
+        rp.bottomMargin = dp(12);
+        s.addView(row, rp);
+
+        refreshChips();
+        return s;
+    }
+
+    private TextView[] addBubble(final Lang from, String original) {
+        if (emptyHint != null) {
+            msgList.removeView(emptyHint);
+            emptyHint = null;
+        }
+        boolean ko = from == Lang.KO;
+        LinearLayout b = vbox();
+        b.setBackground(round(ko ? BLUE_BG : AMBER_BG, 18, ko ? 0xFF1E3A5C : 0xFF4A3510));
+        b.setPadding(dp(14), dp(10), dp(14), dp(12));
+        final TextView o = text(original, 14, ko ? BLUE_TXT : AMBER_TXT, false);
+        final TextView t = text("…", 17, TEXT, false);
+        TextView meta = text(from.label, 11, MUTED, false);
+        o.setMaxWidth(dp(290));
+        t.setMaxWidth(dp(290));
+        b.addView(o);
+        b.addView(t, lpm(-2, -2, 4));
+        b.addView(meta, lpm(-2, -2, 6));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+        p.topMargin = dp(10);
+        p.gravity = ko ? Gravity.LEFT : Gravity.RIGHT;
+        msgList.addView(b, p);
+        b.setOnClickListener(v -> speak(t.getText().toString(), from.other()));
+        b.setOnLongClickListener(v -> {
+            copy(o.getText() + "\n" + t.getText());
+            return true;
+        });
+        scrollDown();
+        return new TextView[]{t, meta};
+    }
+
+    private View buildFace() {
+        LinearLayout s = vbox();
+
+        // Top half: for the Korean speaker sitting across the table (rotated 180°).
+        LinearLayout top = vbox();
+        top.setBackgroundColor(0xFF0B1A2B);
+        top.setPadding(dp(20), dp(16), dp(20), dp(16));
+        top.setRotation(180f);
+        top.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        top.addView(text("한국어", 13, BLUE, true));
+        top.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
+        faceTopSub = text("", 13, 0xFF7FA3C8, false);
+        faceTopMain = text("상대방의 말이 여기에 번역됩니다", 24, TEXT, true);
+        limit(faceTopSub, 2);
+        limit(faceTopMain, 5);
+        top.addView(faceTopSub);
+        top.addView(faceTopMain, lpm(-1, -2, 6));
+        top.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
+        faceBtnKo = button("한국어로 말하기", BLUE, BLUE_DARK, 30);
+        faceBtnKo.setOnClickListener(v -> onMic(Lang.KO));
+        LinearLayout.LayoutParams fk = new LinearLayout.LayoutParams(dp(220), dp(60));
+        fk.gravity = Gravity.CENTER_HORIZONTAL;
+        top.addView(faceBtnKo, fk);
+        s.addView(top, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        LinearLayout mid = hbox();
+        mid.setBackgroundColor(NAV);
+        mid.setPadding(dp(24), 0, dp(24), 0);
+        faceLevel = new LevelView(this, BLUE);
+        mid.addView(faceLevel, new LinearLayout.LayoutParams(0, dp(24), 1f));
+        s.addView(mid, lp(-1, dp(44)));
+
+        // Bottom half: for the Persian speaker.
+        LinearLayout bottom = vbox();
+        bottom.setBackgroundColor(0xFF17130B);
+        bottom.setPadding(dp(20), dp(16), dp(20), dp(16));
+        bottom.addView(text("فارسی", 13, AMBER, true));
+        bottom.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
+        faceBottomSub = text("", 13, 0xFFB39056, false);
+        faceBottomMain = text("ترجمهٔ صحبت طرف مقابل اینجا نمایش داده می‌شود", 24, TEXT, true);
+        limit(faceBottomSub, 2);
+        limit(faceBottomMain, 5);
+        bottom.addView(faceBottomSub);
+        bottom.addView(faceBottomMain, lpm(-1, -2, 6));
+        bottom.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
+        faceBtnFa = button("به فارسی صحبت کنید", AMBER, AMBER_DARK, 30);
+        faceBtnFa.setOnClickListener(v -> onMic(Lang.FA));
+        LinearLayout.LayoutParams ff = new LinearLayout.LayoutParams(dp(220), dp(60));
+        ff.gravity = Gravity.CENTER_HORIZONTAL;
+        bottom.addView(faceBtnFa, ff);
+        s.addView(bottom, new LinearLayout.LayoutParams(-1, 0, 1f));
+        return s;
+    }
+
+    private View buildText() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout s = vbox();
+        s.setPadding(dp(16), dp(16), dp(16), dp(24));
+        sv.addView(s);
+
+        s.addView(text("ترجمهٔ متن", 22, TEXT, true));
+
+        textDir = button("", SURF, TEXT, 14);
+        textDir.setOnClickListener(v -> {
+            String out = textOutput.getText().toString();
+            textFrom = textFrom.other();
+            updateTextDir();
+            if (!out.isEmpty() && !OUT_HINT.equals(out)) textInput.setText(out);
+            else quickText();
+        });
+        s.addView(textDir, lpm(-1, dp(48), 12));
+
+        LinearLayout inCard = card();
+        textInput = new EditText(this);
+        textInput.setTextColor(TEXT);
+        textInput.setHintTextColor(0xFF6B7C8D);
+        textInput.setHint("متن را اینجا بنویسید… / 여기에 입력하세요…");
+        textInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        textInput.setBackground(null);
+        textInput.setMinLines(3);
+        textInput.setGravity(Gravity.TOP | Gravity.START);
+        textInput.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+        textInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        textInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable e) {
+                main.removeCallbacks(textRun);
+                main.postDelayed(textRun, 350);
+            }
+        });
+        inCard.addView(textInput, lp(-1, -2));
+        s.addView(inCard, lpm(-1, -2, 12));
+
+        LinearLayout outCard = vbox();
+        outCard.setBackground(round(BLUE_BG, 20, 0xFF1E3A5C));
+        outCard.setPadding(dp(14), dp(12), dp(14), dp(14));
+        textOutLabel = text("", 12, BLUE_TXT, false);
+        textOutput = text(OUT_HINT, 20, TEXT, true);
+        textOutput.setTextIsSelectable(true);
+        textOutput.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+        outCard.addView(textOutLabel);
+        outCard.addView(textOutput, lpm(-1, -2, 6));
+        s.addView(outCard, lpm(-1, -2, 12));
+
+        LinearLayout row = hbox();
+        TextView accurate = button("ترجمهٔ دقیق", AMBER, AMBER_DARK, 12);
+        TextView play = button("پخش", SURF, TEXT, 12);
+        TextView cpy = button("کپی", SURF, TEXT, 12);
+        TextView clear = button("پاک کردن", SURF, TEXT, 12);
+        accurate.setOnClickListener(v -> accurateText());
+        play.setOnClickListener(v -> {
+            String o = textOutput.getText().toString();
+            if (!o.isEmpty() && !OUT_HINT.equals(o)) speak(o, textFrom.other());
+        });
+        cpy.setOnClickListener(v -> copy(textOutput.getText().toString()));
+        clear.setOnClickListener(v -> {
+            textInput.setText("");
+            textOutput.setText(OUT_HINT);
+        });
+        TextView[] bs = {accurate, play, cpy, clear};
+        for (int i = 0; i < bs.length; i++) {
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(46), i == 0 ? 1.4f : 1f);
+            if (i > 0) p.setMarginStart(dp(8));
+            row.addView(bs[i], p);
+        }
+        s.addView(row, lpm(-1, -2, 12));
+
+        s.addView(text("«ترجمهٔ دقیق» با Claude انجام می‌شود و به کلید API در تنظیمات نیاز دارد. ترجمهٔ خودکار هنگام تایپ، آفلاین و روی خود گوشی است.", 12, MUTED, false), lpm(-1, -2, 14));
+
+        updateTextDir();
+        return sv;
+    }
+
+    private void updateTextDir() {
+        textDir.setText(textFrom == Lang.FA ? "فارسی   ←   한국어" : "한국어   ←   فارسی");
+        textOutLabel.setText(textFrom.other().label);
+    }
+
+    private void quickText() {
+        final String t = textInput.getText().toString().trim();
+        if (t.isEmpty()) {
+            textOutput.setText(OUT_HINT);
+            return;
+        }
+        tr.translateQuick(t, textFrom, new TranslationEngine.Callback() {
+            @Override
+            public void onResult(String r, boolean llm) {
+                if (t.equals(textInput.getText().toString().trim())) {
+                    textOutput.setText(r);
+                    textOutLabel.setText(textFrom.other().label + "  ·  آفلاین");
+                }
+            }
+
+            @Override
+            public void onError(String m) {
+                textOutLabel.setText(m);
+            }
+        });
+    }
+
+    private void accurateText() {
+        final String t = textInput.getText().toString().trim();
+        if (t.isEmpty()) return;
+        if (prefs.apiKey().isEmpty()) {
+            toast("برای ترجمهٔ دقیق، کلید API را در تنظیمات وارد کنید");
+            return;
+        }
+        textOutLabel.setText("در حال ترجمهٔ دقیق…");
+        tr.translateFinal(t, textFrom, true, new TranslationEngine.Callback() {
+            @Override
+            public void onResult(String r, boolean llm) {
+                textOutput.setText(r);
+                textOutLabel.setText(textFrom.other().label + (llm ? "  ·  ترجمهٔ دقیق" : "  ·  آفلاین (اتصال برقرار نشد)"));
+            }
+
+            @Override
+            public void onError(String m) {
+                textOutLabel.setText(m);
+            }
+        });
+    }
+
+    private View buildSettings() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout s = vbox();
+        s.setPadding(dp(16), dp(16), dp(16), dp(24));
+        sv.addView(s);
+        s.addView(text("تنظیمات", 22, TEXT, true));
+
+        // Speed vs accuracy
+        LinearLayout c1 = card();
+        c1.addView(text("سرعت یا دقت", 16, TEXT, true));
+        LinearLayout seg = hbox();
+        seg.setBackground(round(BG, 14));
+        seg.setPadding(dp(4), dp(4), dp(4), dp(4));
+        String[] names = {"سریع", "متعادل", "دقیق"};
+        for (int i = 0; i < 3; i++) {
+            final int m = i;
+            TextView b = button(names[i], BG, SOFT, 11);
+            b.setOnClickListener(v -> {
+                prefs.setMode(m);
+                refreshSettings();
+            });
+            modeBtns[i] = b;
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(44), 1f);
+            if (i > 0) p.setMarginStart(dp(4));
+            seg.addView(b, p);
+        }
+        c1.addView(seg, lpm(-1, -2, 10));
+        modeDesc = text("", 13, MUTED, false);
+        c1.addView(modeDesc, lpm(-1, -2, 8));
+        s.addView(c1, lpm(-1, -2, 14));
+
+        // Noise and voice
+        LinearLayout c2 = card();
+        c2.addView(text("کاهش نویز و صدا", 16, TEXT, true));
+        addSwitch(c2, "حذف نویز پیشرفته",
+                "فیلتر نویز محیط، حذف پژواک، و تشخیص سریع پایان جمله (اندروید ۱۳ به بالا؛ در گوشی‌های قدیمی‌تر حذف نویز خود سرویس گوگل استفاده می‌شود)",
+                prefs.advancedNoise(), v -> {
+                    prefs.setAdvancedNoise(v);
+                    refreshChips();
+                });
+        addSwitch(c2, "پخش خودکار ترجمه", "ترجمه با صدای بلند برای طرف مقابل خوانده شود", prefs.autoSpeak(), prefs::setAutoSpeak);
+        addSwitch(c2, "کره‌ای مؤدبانه (존댓말)", "مناسب صحبت با غریبه‌ها، اداره، پزشک و محیط کار", prefs.formal(), prefs::setFormal);
+        s.addView(c2, lpm(-1, -2, 14));
+
+        // Claude
+        LinearLayout c3 = card();
+        c3.addView(text("ترجمهٔ دقیق با هوش مصنوعی Claude (اختیاری)", 16, TEXT, true));
+        c3.addView(text("بدون کلید، همه‌چیز با مدل آفلاین گوشی ترجمه می‌شود (سریع، ولی ساده‌تر). با کلید API از console.anthropic.com، ترجمهٔ نهایی هر جمله با توجه به ادامهٔ گفتگو و سطح ادب کره‌ای انجام می‌شود.", 13, MUTED, false), lpm(-1, -2, 6));
+        keyInput = input("کلید API (sk-ant-…)", prefs.apiKey());
+        keyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        c3.addView(keyInput, lpm(-1, dp(48), 10));
+        modelInput = input("مدل", prefs.model());
+        c3.addView(modelInput, lpm(-1, dp(48), 8));
+        TextView save = button("ذخیره و آزمایش کلید", AMBER, AMBER_DARK, 12);
+        save.setOnClickListener(v -> {
+            prefs.setApiKey(keyInput.getText().toString());
+            prefs.setModel(modelInput.getText().toString());
+            refreshSettings();
+            hideKeyboard();
+            if (prefs.apiKey().isEmpty()) {
+                toast("کلید حذف شد؛ ترجمه فقط آفلاین انجام می‌شود");
+                return;
+            }
+            toast("در حال آزمایش…");
+            tr.testKey(new TranslationEngine.Callback() {
+                @Override
+                public void onResult(String r, boolean llm) {
+                    toast("کلید کار می‌کند ✓  نمونه: " + r);
+                }
+
+                @Override
+                public void onError(String m) {
+                    toast("کلید کار نکرد: " + m);
+                }
+            });
+        });
+        c3.addView(save, lpm(-1, dp(46), 10));
+        s.addView(c3, lpm(-1, -2, 14));
+
+        // Offline models
+        LinearLayout c4 = card();
+        c4.addView(text("مدل‌های ترجمهٔ آفلاین", 16, TEXT, true));
+        modelStatus = text("…", 13, MUTED, false);
+        c4.addView(modelStatus, lpm(-1, -2, 6));
+        TextView dl = button("دانلود یا بررسی دوباره", SURF, TEXT, 12);
+        dl.setBackground(ripple(round(BG, 12, BORDER)));
+        dl.setOnClickListener(v -> downloadModels());
+        c4.addView(dl, lpm(-1, dp(46), 10));
+        s.addView(c4, lpm(-1, -2, 14));
+
+        // Help
+        LinearLayout c5 = card();
+        c5.addView(text("راهنما", 16, TEXT, true));
+        c5.addView(text("• تشخیص گفتار با سرویس گوگلِ خود گوشی انجام می‌شود؛ برنامهٔ Google باید نصب و به‌روز باشد.\n"
+                + "• برای خواندن ترجمهٔ فارسی با صدا، در تنظیمات گوشی بخش «خروجی متن به گفتار» صدای فارسی را نصب کنید (اگر موجود باشد).\n"
+                + "• حالت «رو در رو»: گوشی را بین خود و طرف مقابل روی میز بگذارید؛ نیمهٔ بالا برای فرد کره‌ای برعکس نمایش داده می‌شود.\n"
+                + "• در محیط شلوغ، گوشی را نزدیک دهان گوینده (حدود ۲۰ سانتی‌متر) بگیرید.", 13, MUTED, false), lpm(-1, -2, 6));
+        s.addView(c5, lpm(-1, -2, 14));
+
+        refreshSettings();
+        return sv;
+    }
+
+    private void refreshSettings() {
+        int mode = prefs.mode();
+        for (int i = 0; i < 3; i++) {
+            modeBtns[i].setBackground(ripple(round(i == mode ? AMBER : BG, 11)));
+            modeBtns[i].setTextColor(i == mode ? AMBER_DARK : SOFT);
+        }
+        String[] desc = {
+                "همه‌چیز با مدل آفلاین گوشی؛ کمترین تأخیر، حتی بدون اینترنت. پایان جمله زودتر تشخیص داده می‌شود.",
+                "ترجمهٔ زنده با مدل آفلاین هنگام صحبت، و اصلاح نهایی هر جمله با Claude بلافاصله بعد از مکث (اگر کلید وارد شده باشد). پیشنهاد برای بیشتر موقعیت‌ها.",
+                "مثل «متعادل»، ولی Claude جمله‌های قبلی گفتگو را هم می‌بیند و برای پایان جمله کمی بیشتر صبر می‌شود؛ مناسب پزشک، اداره و قرارداد."
+        };
+        String d = desc[mode];
+        if (mode != Prefs.MODE_FAST && prefs.apiKey().isEmpty()) d += "\n(کلید API وارد نشده؛ فعلاً ترجمه آفلاین است.)";
+        modeDesc.setText(d);
+        refreshChips();
+    }
+
+    private void refreshChips() {
+        if (chipMode == null) return;
+        String[] names = {"سریع", "متعادل", "دقیق"};
+        chipMode.setText("حالت: " + names[prefs.mode()]);
+        chipNoise.setText(prefs.advancedNoise() ? "ضدنویز: قوی" : "ضدنویز: عادی");
+    }
+
+    private void downloadModels() {
+        tr.prepareModels((msg, ready) -> {
+            if (modelStatus != null) {
+                modelStatus.setText(msg);
+                modelStatus.setTextColor(ready ? GREEN : MUTED);
+            }
+            setStatus(msg, ready);
+        });
+    }
+
+    private View buildNav() {
+        LinearLayout n = hbox();
+        n.setBackgroundColor(NAV);
+        String[] labels = {"گفتگو", "رو در رو", "متن", "تنظیمات"};
+        for (int i = 0; i < 4; i++) {
+            final int k = i;
+            TextView t = text(labels[i], 13, MUTED, true);
+            t.setGravity(Gravity.CENTER);
+            t.setClickable(true);
+            t.setFocusable(true);
+            t.setOnClickListener(v -> show(k));
+            navItems[i] = t;
+            n.addView(t, new LinearLayout.LayoutParams(0, -1, 1f));
+        }
+        return n;
+    }
+
+    private void show(int k) {
+        for (int i = 0; i < 4; i++) {
+            screens[i].setVisibility(i == k ? View.VISIBLE : View.GONE);
+            navItems[i].setTextColor(i == k ? AMBER : MUTED);
+            navItems[i].setBackground(i == k
+                    ? new InsetDrawable(round(AMBER_BG, 18), dp(8), dp(12), dp(8), dp(12))
+                    : null);
+        }
+        if (k != 2) hideKeyboard();
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private void setStatus(String s, boolean ok) {
+        if (statusText == null) return;
+        statusText.setText(s);
+        statusText.setTextColor(ok ? GREEN : MUTED);
+    }
+
+    private void scrollDown() {
+        msgScroll.post(() -> msgScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private void copy(String s) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("pol", s));
+            toast("کپی شد");
+        }
+    }
+
+    private void hideKeyboard() {
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        View f = getCurrentFocus();
+        if (imm != null && f != null) imm.hideSoftInputFromWindow(f.getWindowToken(), 0);
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    private int dp(float v) {
+        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+    }
+
+    private GradientDrawable round(int color, float r) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(r));
+        return g;
+    }
+
+    private GradientDrawable round(int color, float r, int stroke) {
+        GradientDrawable g = round(color, r);
+        g.setStroke(dp(1), stroke);
+        return g;
+    }
+
+    private Drawable ripple(Drawable bg) {
+        return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), bg, null);
+    }
+
+    private TextView text(String s, float sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setLineSpacing(0f, 1.2f);
+        t.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+        return t;
+    }
+
+    private TextView button(String s, int bg, int fg, float r) {
+        TextView t = text(s, 15, fg, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(ripple(round(bg, r)));
+        t.setClickable(true);
+        t.setFocusable(true);
+        t.setMinHeight(dp(44));
+        t.setPadding(dp(10), 0, dp(10), 0);
+        return t;
+    }
+
+    private TextView chip() {
+        TextView t = text("", 12, SOFT, false);
+        t.setBackground(round(SURF, 14));
+        t.setPadding(dp(10), dp(5), dp(10), dp(5));
+        return t;
+    }
+
+    private EditText input(String hint, String value) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setText(value);
+        e.setSingleLine(true);
+        e.setTextColor(TEXT);
+        e.setHintTextColor(0xFF6B7C8D);
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        e.setTextDirection(View.TEXT_DIRECTION_LTR);
+        e.setBackground(round(BG, 12, BORDER));
+        e.setPadding(dp(12), 0, dp(12), 0);
+        return e;
+    }
+
+    private void addSwitch(LinearLayout parent, String title, String desc, boolean checked, final BoolSetter setter) {
+        LinearLayout row = hbox();
+        LinearLayout texts = vbox();
+        texts.addView(text(title, 14, TEXT, false));
+        texts.addView(text(desc, 12, MUTED, false), lpm(-1, -2, 2));
+        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+        Switch sw = new Switch(this);
+        sw.setChecked(checked);
+        sw.setContentDescription(title);
+        sw.setOnCheckedChangeListener((b, on) -> setter.set(on));
+        LinearLayout.LayoutParams sp = lp(-2, -2);
+        sp.setMarginStart(dp(10));
+        row.addView(sw, sp);
+        parent.addView(row, lpm(-1, -2, 12));
+    }
+
+    private void limit(TextView t, int lines) {
+        t.setMaxLines(lines);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+    }
+
+    private LinearLayout vbox() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    private LinearLayout hbox() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    private LinearLayout card() {
+        LinearLayout c = vbox();
+        c.setBackground(round(SURF, 20));
+        c.setPadding(dp(14), dp(14), dp(14), dp(14));
+        return c;
+    }
+
+    private LinearLayout.LayoutParams lp(int w, int h) {
+        return new LinearLayout.LayoutParams(w, h);
+    }
+
+    private LinearLayout.LayoutParams lpm(int w, int h, int topDp) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h);
+        p.topMargin = dp(topDp);
+        return p;
+    }
+}

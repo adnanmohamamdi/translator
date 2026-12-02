@@ -1,0 +1,46 @@
+package com.pol.translator;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/** User settings, saved on the phone. */
+public final class Prefs {
+    public static final int MODE_FAST = 0;
+    public static final int MODE_BALANCED = 1;
+    public static final int MODE_ACCURATE = 2;
+
+    private final SharedPreferences sp;
+
+    public Prefs(Context c) {
+        sp = c.getSharedPreferences("pol_settings", Context.MODE_PRIVATE);
+    }
+
+    public int mode() { return sp.getInt("mode", MODE_BALANCED); }
+    public void setMode(int m) { sp.edit().putInt("mode", m).apply(); }
+
+    public boolean advancedNoise() { return sp.getBoolean("advanced_noise", true); }
+    public void setAdvancedNoise(boolean v) { sp.edit().putBoolean("advanced_noise", v).apply(); }
+
+    public boolean autoSpeak() { return sp.getBoolean("auto_speak", true); }
+    public void setAutoSpeak(boolean v) { sp.edit().putBoolean("auto_speak", v).apply(); }
+
+    public boolean formal() { return sp.getBoolean("formal", true); }
+    public void setFormal(boolean v) { sp.edit().putBoolean("formal", v).apply(); }
+
+    public String apiKey() { return sp.getString("api_key", "").trim(); }
+    public void setApiKey(String v) { sp.edit().putString("api_key", v == null ? "" : v.trim()).apply(); }
+
+    public String model() {
+        String m = sp.getString("model", "").trim();
+        return m.isEmpty() ? "claude-haiku-5-5" : m;
+    }
+    public void setModel(String v) { sp.edit().putString("model", v == null ? "" : v.trim()).apply(); }
+
+    /** How long a pause ends a sentence: shorter = faster, longer = fewer cut-off sentences. */
+    public int silenceMs() {
+        int m = mode();
+        if (m == MODE_FAST) return 600;
+        if (m == MODE_BALANCED) return 800;
+        return 1100;
+    }
+}
