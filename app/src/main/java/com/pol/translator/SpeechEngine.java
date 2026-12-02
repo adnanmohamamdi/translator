@@ -46,6 +46,8 @@ final class SpeechEngine implements RecognitionListener {
     private boolean advancedBroken;
     private int hardFailures;
     private ComponentName service;
+    private boolean auto;
+    private String lastDetected;
 
     SpeechEngine(Context ctx, Prefs prefs, Listener l) {
         this.ctx = ctx;
@@ -95,9 +97,27 @@ final class SpeechEngine implements RecognitionListener {
         return Build.VERSION.SDK_INT >= 33 && prefs.advancedNoise() && !advancedBroken;
     }
 
+    String lastDetected() {
+        return lastDetected;
+    }
+
+    boolean isAuto() {
+        return auto;
+    }
+
     void start(Lang language) {
+        start(language, false);
+    }
+
+    /**
+     * @param autoDetect conversation mode: also accept the other language and report which one was
+     *                   spoken (the caller decides by script / detected language).
+     */
+    void start(Lang language, boolean autoDetect) {
         cancel();
         lang = language;
+        auto = autoDetect;
+        lastDetected = null;
         gotResult = false;
         usedAdvanced = false;
         if (rec == null) {
@@ -115,6 +135,20 @@ final class SpeechEngine implements RecognitionListener {
         i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.getPackageName());
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, prefs.silenceMs());
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, prefs.silenceMs());
+        if (autoDetect) {
+            Lang other = language.other();
+            // Google's recognizer accepts extra languages for the same utterance.
+            i.putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", new String[]{other.tag});
+            if (Build.VERSION.SDK_INT >= 34) {
+                ArrayList<String> both = new ArrayList<>();
+                both.add(language.tag);
+                both.add(other.tag);
+                i.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true);
+                i.putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES, both);
+                i.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED);
+                i.putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES, both);
+            }
+        }
 
         if (advancedActive()) {
             try {
@@ -224,13 +258,18 @@ final class SpeechEngine implements RecognitionListener {
                 && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
             advancedBroken = true;
             l.onMessage("حذف نویز پیشرفته با سرویس گفتار این گوشی سازگار نبود؛ حالت استاندارد فعال شد");
-            main.postDelayed(() -> start(lg), 150);
+            final boolean wasAuto = auto;
+            main.postDelayed(() -> start(lg, wasAuto), 150);
             return;
         }
         boolean hard = error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_SERVER
                 || error == SpeechRecognizer.ERROR_AUDIO || error == 10 /* TOO_MANY_REQUESTS */
                 || error == 11 /* SERVER_DISCONNECTED */ || error == 12 || error == 13;
         if (hard) hardFailures++;
+        if (auto && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+            l.onIdle();   // silence in conversation mode: just listen again
+            return;
+        }
         l.onIdle();
         if (hard && (hardFailures >= 2 || error == 12 || error == 13)) {
             hardFailures = 0;
@@ -248,8 +287,9 @@ final class SpeechEngine implements RecognitionListener {
         cleanupPipe();
         ArrayList<String> r = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
         String t = (r != null && !r.isEmpty()) ? r.get(0) : "";
+        if (Build.VERSION.SDK_INT >= 34) lastDetected = results.getString(SpeechRecognizer.DETECTED_LANGUAGE);
         if (t != null && !t.trim().isEmpty()) l.onFinal(lang, t.trim());
-        else l.onMessage("صدایی تشخیص داده نشد");
+        else if (!auto) l.onMessage("صدایی تشخیص داده نشد");
         l.onIdle();
     }
 

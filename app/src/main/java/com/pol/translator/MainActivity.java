@@ -19,6 +19,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -61,6 +62,26 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     private boolean ttsReady;
     private Lang pendingLang;
     private Lang compatLang = Lang.FA;
+
+    // auto conversation mode
+    private static final class Turn {
+        Lang lang;
+        final StringBuilder text = new StringBuilder();
+        TextView[] views;
+        String bestFor;
+        String best;
+        boolean bestIsLlm;
+        boolean finished;
+    }
+
+    private boolean autoMode;
+    private boolean pendingAuto;
+    private boolean ttsBusy;
+    private Turn turn;
+    private Lang lastTurnLang;
+    private TextView btnAuto;
+    private final Runnable turnEndRun = this::endTurnByPause;
+    private final Runnable listenAutoRun = this::listenAuto;
     private Switch compatSwitch;
     private TextView apiResult;
     private EditText baseInput;
@@ -131,6 +152,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     @Override
     protected void onPause() {
         super.onPause();
+        if (autoMode) stopAuto();
         if (speech.isActive()) {
             speech.cancel();
             onIdle();
@@ -149,13 +171,34 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     @Override
     public void onInit(int status) {
         ttsReady = status == TextToSpeech.SUCCESS;
+        if (ttsReady) {
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override
+                public void onStart(String utteranceId) {
+                }
+
+                @Override
+                public void onDone(String utteranceId) {
+                    main.post(MainActivity.this::onTtsDone);
+                }
+
+                @Override
+                public void onError(String utteranceId) {
+                    main.post(MainActivity.this::onTtsDone);
+                }
+            });
+        }
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode != REQ_MIC) return;
-        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED && pendingLang != null) {
+        boolean ok = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (ok && pendingAuto) {
+            pendingAuto = false;
+            startAuto();
+        } else if (ok && pendingLang != null) {
             speech.start(pendingLang);
         } else {
             toast("بدون اجازهٔ میکروفون، ترجمهٔ صوتی ممکن نیست");
@@ -166,6 +209,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     // ------------------------------------------------------------------ speech flow
 
     private void onMic(Lang l) {
+        if (autoMode) stopAuto();
         if (prefs.compatVoice()) {
             startCompat(l);
             return;
@@ -188,6 +232,11 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
 
     @Override
     public void onNeedCompat(Lang l) {
+        if (autoMode) {
+            stopAuto();
+            toast("گفتگوی خودکار با سرویس گفتار این گوشی کار نکرد؛ از دکمه‌های «فارسی» و «한국어» استفاده کنید");
+            return;
+        }
         prefs.setCompatVoice(true);
         if (compatSwitch != null) compatSwitch.setChecked(true);
         toast("تشخیص گفتار داخل اپ روی این گوشی کار نکرد؛ «حالت سازگار» فعال شد. دوباره صحبت کنید.");
@@ -227,6 +276,15 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
 
     @Override
     public void onListening(Lang l) {
+        if (autoMode) {
+            setMicUi(null);
+            setStatus(turn == null
+                    ? "گفتگوی خودکار: گوش می‌دهم… هر کس شروع کند، زبانش خودکار تشخیص داده می‌شود"
+                    : "گوش می‌دهم… (" + turn.lang.label + " ادامه دهد یا طرف مقابل جواب بدهد)", true);
+            level.setColor(GREEN);
+            faceLevel.setColor(GREEN);
+            return;
+        }
         boolean ko = l == Lang.KO;
         setMicUi(l);
         liveOrig.setText("");
@@ -239,7 +297,12 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     }
 
     @Override
-    public void onPartial(final Lang l, final String text) {
+    public void onPartial(final Lang l0, final String text) {
+        if (autoMode) {
+            autoPartial(text);
+            return;
+        }
+        final Lang l = l0;
         liveOrig.setText(text);
         updateFace(l, text, null);
         final int seq = ++partialSeq;
@@ -259,6 +322,10 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
 
     @Override
     public void onFinal(final Lang l, final String text) {
+        if (autoMode) {
+            autoSegment(text, speech.lastDetected(), l);
+            return;
+        }
         partialSeq++;
         liveBubble.setVisibility(View.GONE);
         final TextView[] v = addBubble(l, text);
@@ -297,11 +364,223 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         level.clear();
         faceLevel.clear();
         if (statusText.getText().toString().startsWith("در حال شنیدن")) setStatus("آماده", true);
+        if (autoMode) {
+            setMicUi(null);
+            main.removeCallbacks(listenAutoRun);
+            if (!ttsBusy) main.postDelayed(listenAutoRun, 60);
+        }
     }
 
     @Override
     public void onMessage(String message) {
         toast(message);
+    }
+
+    // ------------------------------------------------------------------ auto conversation mode
+
+    private void toggleAuto() {
+        if (autoMode) {
+            stopAuto();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingAuto = true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            return;
+        }
+        startAuto();
+    }
+
+    private void startAuto() {
+        if (speech.isActive()) speech.cancel();
+        if (tts != null) tts.stop();
+        autoMode = true;
+        ttsBusy = false;
+        turn = null;
+        btnAuto.setText("توقف");
+        btnAuto.setBackground(ripple(round(GREEN, 22)));
+        btnAuto.setTextColor(0xFF052E16);
+        listenAuto();
+    }
+
+    private void stopAuto() {
+        autoMode = false;
+        main.removeCallbacks(turnEndRun);
+        main.removeCallbacks(listenAutoRun);
+        if (turn != null) finishTurn(false);
+        if (speech.isActive()) speech.cancel();
+        ttsBusy = false;
+        btnAuto.setText("خودکار");
+        btnAuto.setBackground(ripple(round(0xFF13281F, 22, 0xFF1F5135)));
+        btnAuto.setTextColor(GREEN);
+        liveBubble.setVisibility(View.GONE);
+        level.clear();
+        faceLevel.clear();
+        setStatus("آماده", true);
+    }
+
+    private void listenAuto() {
+        if (!autoMode || ttsBusy || speech.isActive()) return;
+        // While someone's turn is open, expect them to continue; otherwise expect the other person.
+        Lang primary = turn != null ? turn.lang : (lastTurnLang != null ? lastTurnLang.other() : Lang.FA);
+        speech.start(primary, true);
+    }
+
+    /** Which language was spoken: the recognizer's own detection, else the script of the text. */
+    private static Lang detect(String text, String detectedTag, Lang fallback) {
+        if (detectedTag != null) {
+            String d = detectedTag.toLowerCase();
+            if (d.startsWith("ko")) return Lang.KO;
+            if (d.startsWith("fa") || d.startsWith("pes")) return Lang.FA;
+        }
+        int ko = 0, fa = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if ((c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x1100 && c <= 0x11FF) || (c >= 0x3130 && c <= 0x318F)) ko++;
+            else if ((c >= 0x0600 && c <= 0x06FF) || (c >= 0xFB50 && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF)) fa++;
+        }
+        if (ko > fa) return Lang.KO;
+        if (fa > ko) return Lang.FA;
+        return fallback;
+    }
+
+    /** Live words while someone is talking. */
+    private void autoPartial(String text) {
+        main.removeCallbacks(turnEndRun);                // someone is talking: the turn is not over
+        Lang l = detect(text, null, speech.lang());
+        if (turn != null && l != turn.lang && text.length() >= 2) {
+            finishTurn(false);                           // the other person started: close the previous turn now
+        }
+        boolean ko = l == Lang.KO;
+        liveBubble.setBackground(round(ko ? 0xFF0B1A2B : 0xFF17130B, 18, ko ? 0xFF2F5A8A : 0xFF6B4A12));
+        liveBubble.setVisibility(View.VISIBLE);
+        liveOrig.setText(text);
+        liveOrig.setTextColor(ko ? BLUE_TXT : AMBER_TXT);
+        level.setColor(ko ? BLUE : AMBER);
+        faceLevel.setColor(ko ? BLUE : AMBER);
+        final int seq = ++partialSeq;
+        tr.translateQuick(text, l, new TranslationEngine.Callback() {
+            @Override
+            public void onResult(String r, boolean llm) {
+                if (seq == partialSeq) liveTrans.setText(r);
+            }
+
+            @Override
+            public void onError(String m) {
+            }
+        });
+    }
+
+    /** A finished segment (the speaker paused briefly). Same speaker → extend the turn. */
+    private void autoSegment(String text, String detectedTag, Lang primary) {
+        partialSeq++;
+        liveBubble.setVisibility(View.GONE);
+        Lang l = detect(text, detectedTag, primary);
+        if (turn != null && l != turn.lang) finishTurn(false);
+        if (turn == null) {
+            turn = new Turn();
+            turn.lang = l;
+            turn.text.append(text);
+            turn.views = addBubble(l, text);
+        } else {
+            turn.text.append(' ').append(text);
+            turn.views[2].setText(turn.text.toString());
+            scrollDown();
+        }
+        final Turn t = turn;
+        final String snapshot = t.text.toString();
+        updateFace(t.lang, snapshot, null);
+
+        // Quick on-device translation right away…
+        tr.translateQuick(snapshot, t.lang, new TranslationEngine.Callback() {
+            @Override
+            public void onResult(String r, boolean llm) {
+                if (t.best == null || !t.bestIsLlm) {
+                    if (snapshot.equals(t.text.toString()) || t.best == null) t.views[0].setText(r);
+                }
+            }
+
+            @Override
+            public void onError(String m) {
+            }
+        });
+        // …and the accurate translation in the background, so it is ready the moment the turn ends.
+        tr.translateFinal(snapshot, t.lang, false, new TranslationEngine.Callback() {
+            @Override
+            public void onResult(String r, boolean llm) {
+                if (!snapshot.equals(t.text.toString())) return;   // the speaker said more meanwhile
+                t.bestFor = snapshot;
+                t.best = r;
+                t.bestIsLlm = llm;
+                t.views[0].setText(r);
+                t.views[1].setText(t.lang.label + (llm ? "  ·  ترجمهٔ دقیق" : "  ·  ترجمهٔ آفلاین"));
+            }
+
+            @Override
+            public void onError(String m) {
+            }
+        });
+        main.removeCallbacks(turnEndRun);
+        main.postDelayed(turnEndRun, prefs.turnPauseMs());
+    }
+
+    private void endTurnByPause() {
+        if (autoMode && turn != null) finishTurn(true);
+    }
+
+    /** Close the current turn and deliver its translation (spoken, if nobody else is talking). */
+    private void finishTurn(final boolean speakIt) {
+        final Turn t = turn;
+        if (t == null) return;
+        turn = null;
+        main.removeCallbacks(turnEndRun);
+        t.finished = true;
+        lastTurnLang = t.lang;
+        final String full = t.text.toString();
+        tr.addHistory(t.lang, full);
+        if (full.equals(t.bestFor) && t.best != null) {
+            deliverTurn(t, t.best, speakIt);
+            return;
+        }
+        tr.translateFinal(full, t.lang, false, new TranslationEngine.Callback() {
+            @Override
+            public void onResult(String r, boolean llm) {
+                t.bestFor = full;
+                t.best = r;
+                t.bestIsLlm = llm;
+                t.views[1].setText(t.lang.label + (llm ? "  ·  ترجمهٔ دقیق" : "  ·  ترجمهٔ آفلاین"));
+                deliverTurn(t, r, speakIt);
+            }
+
+            @Override
+            public void onError(String m) {
+                t.views[0].setText("(ترجمه انجام نشد)");
+            }
+        });
+    }
+
+    private void deliverTurn(Turn t, String translation, boolean speakIt) {
+        t.views[0].setText(translation);
+        updateFace(t.lang, t.text.toString(), translation);
+        scrollDown();
+        if (speakIt && autoMode && prefs.autoSpeak()) {
+            // Stop listening while the translation is read aloud, so the mic doesn't hear it.
+            ttsBusy = true;
+            main.removeCallbacks(listenAutoRun);
+            if (speech.isActive()) speech.cancel();
+            liveBubble.setVisibility(View.GONE);
+            setStatus("در حال خواندن ترجمه…", true);
+            if (!speak(translation, t.lang.other())) onTtsDone();
+        }
+    }
+
+    private void onTtsDone() {
+        if (!ttsBusy) return;
+        ttsBusy = false;
+        if (autoMode) {
+            main.removeCallbacks(listenAutoRun);
+            main.postDelayed(listenAutoRun, 150);
+        }
     }
 
     private void setMicUi(Lang active) {
@@ -330,17 +609,17 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         }
     }
 
-    private void speak(String text, Lang lang) {
+    private boolean speak(String text, Lang lang) {
         if (tts == null || !ttsReady) {
             toast("موتور صدای گوشی آماده نیست");
-            return;
+            return false;
         }
         int r = tts.setLanguage(lang.locale);
         if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
             toast("صدای " + lang.label + " روی گوشی نصب نیست (تنظیمات › زبان › خروجی متن به گفتار)");
-            return;
+            return false;
         }
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pol" + System.nanoTime());
+        return tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pol" + System.nanoTime()) == TextToSpeech.SUCCESS;
     }
 
     // ------------------------------------------------------------------ screens
@@ -366,7 +645,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         msgList = vbox();
         msgList.setPadding(0, dp(4), 0, dp(12));
         msgScroll.addView(msgList);
-        emptyHint = text("یکی از دکمه‌های میکروفون را بزنید و صحبت کنید.\nترجمه همزمان با صحبت نمایش داده می‌شود.\nروی هر پیام بزنید تا دوباره خوانده شود؛ برای کپی، نگه دارید.", 15, MUTED, false);
+        emptyHint = text("«خودکار» را بزنید و راحت با هم صحبت کنید: اپ زبان هر نفر را خودش تشخیص می‌دهد، وسط حرف کسی را قطع نمی‌کند و وقتی حرفش تمام شد ترجمه را می‌خواند.\n\nیا با دکمه‌های «فارسی» و «한국어» دستی صحبت کنید.\nروی هر پیام بزنید تا دوباره خوانده شود؛ برای کپی، نگه دارید.", 15, MUTED, false);
         emptyHint.setGravity(Gravity.CENTER);
         msgList.addView(emptyHint, lpm(-1, -2, 60));
         s.addView(msgScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -391,9 +670,16 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         btnKo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         btnFa.setOnClickListener(v -> onMic(Lang.FA));
         btnKo.setOnClickListener(v -> onMic(Lang.KO));
+        btnAuto = button("خودکار", 0xFF13281F, GREEN, 22);
+        btnAuto.setBackground(ripple(round(0xFF13281F, 22, 0xFF1F5135)));
+        btnAuto.setContentDescription("گفتگوی خودکار با تشخیص زبان");
+        btnAuto.setOnClickListener(v -> toggleAuto());
         row.addView(btnFa, new LinearLayout.LayoutParams(0, dp(68), 1f));
+        LinearLayout.LayoutParams ba = new LinearLayout.LayoutParams(0, dp(68), 0.85f);
+        ba.setMarginStart(dp(10));
+        row.addView(btnAuto, ba);
         LinearLayout.LayoutParams br = new LinearLayout.LayoutParams(0, dp(68), 1f);
-        br.setMarginStart(dp(12));
+        br.setMarginStart(dp(10));
         row.addView(btnKo, br);
         LinearLayout.LayoutParams rp = lpm(-1, -2, 8);
         rp.bottomMargin = dp(12);
@@ -430,7 +716,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             return true;
         });
         scrollDown();
-        return new TextView[]{t, meta};
+        return new TextView[]{t, meta, o};
     }
 
     private View buildFace() {

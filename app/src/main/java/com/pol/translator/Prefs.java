@@ -55,6 +55,14 @@ public final class Prefs {
     }
     public void setModel(String v) { sp.edit().putString("model", v == null ? "" : v.trim()).apply(); }
 
+    /** In auto conversation mode: how long a pause ends a speaker's whole turn. */
+    public int turnPauseMs() {
+        int m = mode();
+        if (m == MODE_FAST) return 1200;
+        if (m == MODE_BALANCED) return 1700;
+        return 2300;
+    }
+
     /** How long a pause ends a sentence: shorter = faster, longer = fewer cut-off sentences. */
     public int silenceMs() {
         int m = mode();
