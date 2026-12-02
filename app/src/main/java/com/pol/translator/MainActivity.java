@@ -466,6 +466,105 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         }
     }
 
+    private boolean diagRunning;
+
+    /** Checks every part and writes one report (to copy and send). */
+    private void runFullDiagnostics() {
+        if (diagRunning) return;
+        if (autoMode) stopAuto();
+        if (speech.isActive()) speech.cancel();
+        speech.release();
+        diagRunning = true;
+        diagLog.setText("");
+        final StringBuilder rep = new StringBuilder();
+        rep.append("گوشی: ").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
+                .append(" · Android API ").append(android.os.Build.VERSION.SDK_INT).append(" · نسخهٔ اپ ۱.۸\n");
+        rep.append("سرویس هوش مصنوعی: ").append(prefs.useGemini() ? "Gemini" : "Claude/GLM")
+                .append(prefs.hasLlm() ? " (کلید وارد شده)" : " (بدون کلید)").append('\n');
+        boolean micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        rep.append("اجازهٔ میکروفون: ").append(micOk ? "✓" : "✗ داده نشده").append('\n');
+        rep.append("صدای کره‌ای (TTS): ").append(ttsState(Lang.KO)).append('\n');
+        rep.append("صدای فارسی (TTS): ").append(ttsState(Lang.FA)).append('\n');
+        rep.append("سرویس‌های گفتار گوشی: ").append(speech.allServices()).append('\n');
+        diagLog.setText(rep + "…در حال بررسی اینترنت و هوش مصنوعی و میکروفون (حدود ۳۰ ثانیه). برای آزمایش میکروفون، وقتی نوشته شد «صحبت کنید»، چند کلمه بگویید.");
+        final boolean micGranted = micOk;
+        new Thread(() -> {
+            final StringBuilder r2 = new StringBuilder(rep);
+            r2.append(tr.diagnoseOffline()).append('\n');
+            post(r2, "…");
+            r2.append(tr.diagnoseAi()).append('\n');
+            if (micGranted) {
+                post(r2, "صحبت کنید… (۳ ثانیه)");
+                r2.append(micTest()).append('\n');
+            }
+            r2.append("پایان. «کپی گزارش» را بزنید و متن را بفرستید.");
+            main.post(() -> {
+                diagLog.setText(r2.toString());
+                diagRunning = false;
+            });
+        }, "pol-diag").start();
+    }
+
+    private void post(final StringBuilder r, final String tail) {
+        final String txt = r + tail;
+        main.post(() -> diagLog.setText(txt));
+    }
+
+    private String ttsState(Lang l) {
+        if (tts == null || !ttsReady) return "✗ موتور صدای گوشی آماده نیست";
+        try {
+            int r = tts.isLanguageAvailable(l.locale);
+            if (r >= TextToSpeech.LANG_AVAILABLE) return "✓";
+            if (r == TextToSpeech.LANG_MISSING_DATA) return "✗ نصب نشده (تنظیمات › خروجی متن به گفتار › نصب داده‌های صوتی)";
+            return "✗ موتور صدای گوشی این زبان را ندارد";
+        } catch (Exception e) {
+            return "✗ " + e;
+        }
+    }
+
+    /** Records 3 s and reports whether the mic hears speech (background thread). */
+    @android.annotation.SuppressLint("MissingPermission")
+    private String micTest() {
+        android.media.AudioRecord rec = null;
+        try {
+            int rate = 16000;
+            int min = android.media.AudioRecord.getMinBufferSize(rate, android.media.AudioFormat.CHANNEL_IN_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT);
+            rec = new android.media.AudioRecord(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
+                    android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
+            if (rec.getState() != android.media.AudioRecord.STATE_INITIALIZED) return "میکروفون ✗ باز نشد (برنامهٔ دیگری از آن استفاده می‌کند؟)";
+            rec.startRecording();
+            if (rec.getRecordingState() != android.media.AudioRecord.RECORDSTATE_RECORDING) return "میکروفون ✗ ضبط شروع نشد";
+            short[] buf = new short[320];
+            long end = System.currentTimeMillis() + 3000;
+            double maxRms = 0, sumRms = 0;
+            int frames = 0;
+            while (System.currentTimeMillis() < end) {
+                int n = rec.read(buf, 0, buf.length);
+                if (n <= 0) continue;
+                double s = 0;
+                for (int i = 0; i < n; i++) s += (double) buf[i] * buf[i];
+                double rms = Math.sqrt(s / n);
+                maxRms = Math.max(maxRms, rms);
+                sumRms += rms;
+                frames++;
+            }
+            double avg = frames == 0 ? 0 : sumRms / frames;
+            String verdict = maxRms > 1200 ? "✓ صدا شنیده شد" : (maxRms > 250 ? "⚠ صدا ضعیف است" : "✗ تقریباً صدایی نیامد");
+            return String.format(java.util.Locale.US, "میکروفون %s (بیشینه %.0f، میانگین %.0f)", verdict, maxRms, avg);
+        } catch (Exception e) {
+            return "میکروفون ✗ " + e;
+        } finally {
+            if (rec != null) {
+                try {
+                    rec.stop();
+                } catch (Exception ignored) {
+                }
+                rec.release();
+            }
+        }
+    }
+
     @Override
     public void onDebug(String line) {
         if (diagLog == null) return;
@@ -1214,13 +1313,14 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             textOutput.setText(OUT_HINT);
             return;
         }
-        tr.translateQuick(t, textFrom, new TranslationEngine.Callback() {
+        textOutLabel.setText("در حال ترجمه…");
+        tr.translateLatest(t, textFrom, new TranslationEngine.Callback() {
             @Override
             public void onResult(String r, String en, boolean llm) {
                 if (t.equals(textInput.getText().toString().trim())) {
                     textOutput.setText(r);
                     setEn(textOutEn, en);
-                    textOutLabel.setText(textFrom.other().label + "  ·  آفلاین");
+                    textOutLabel.setText(textFrom.other().label + (llm ? "  ·  " + (prefs.useGemini() ? "Gemini" : "AI") : "  ·  آفلاین"));
                 }
             }
 
@@ -1324,6 +1424,13 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         tk.setMarginStart(dp(8));
         trow.addView(tKo, tk);
         cd.addView(trow, lpm(-1, -2, 10));
+        TextView full = button("عیب‌یابی کامل (همهٔ بخش‌ها)", AMBER, AMBER_DARK, 12);
+        full.setOnClickListener(v -> runFullDiagnostics());
+        cd.addView(full, lpm(-1, dp(46), 10));
+        TextView copyDiag = button("کپی گزارش", BG, SOFT, 11);
+        copyDiag.setBackground(ripple(round(BG, 11, BORDER)));
+        copyDiag.setOnClickListener(v -> copy(diagLog.getText().toString()));
+        cd.addView(copyDiag, lpm(-1, dp(40), 8));
         diagLog = text("", 12, SOFT, false);
         diagLog.setTextIsSelectable(true);
         cd.addView(diagLog, lpm(-1, -2, 10));

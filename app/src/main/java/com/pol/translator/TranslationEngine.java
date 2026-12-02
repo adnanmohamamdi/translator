@@ -21,6 +21,13 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -171,22 +178,101 @@ public final class TranslationEngine {
         });
     }
 
-    /** Checks the AI service with a short request. */
+    /** Checks the AI service with a short request (own thread: never waits behind other requests). */
     public void testKey(final Callback cb) {
         final String key = prefs.llmKey();
         if (key.isEmpty()) {
             cb.onError("کلیدی وارد نشده است");
             return;
         }
-        io.execute(() -> {
+        new Thread(() -> {
             try {
+                if (prefs.useGemini()) {
+                    geminiAvailable = null;
+                    geminiBadUntil.clear();
+                    listGeminiModels(key);
+                }
+                long t0 = System.currentTimeMillis();
                 final String[] r = callLlm("안녕하세요, 만나서 반갑습니다.", Lang.KO, key);
-                main.post(() -> cb.onResult(r[0], r[1], true));
+                final long ms = System.currentTimeMillis() - t0;
+                final String info = prefs.useGemini() ? "مدل: " + lastModel + " · " + String.format(java.util.Locale.US, "%.1f", ms / 1000.0) + " ثانیه" : "";
+                main.post(() -> cb.onResult(r[0] + (info.isEmpty() ? "" : "\n" + info), r[1], true));
             } catch (Exception e) {
                 final String fm = netMessage(e);
                 main.post(() -> cb.onError(fm));
             }
+        }, "pol-testkey").start();
+    }
+
+    /** Only the newest request is answered (typing in the text screen). */
+    private final java.util.concurrent.atomic.AtomicInteger latestSeq = new java.util.concurrent.atomic.AtomicInteger();
+
+    public void translateLatest(final String text, final Lang from, final Callback cb) {
+        final int seq = latestSeq.incrementAndGet();
+        translateQuick(text, from, new Callback() {
+            @Override
+            public void onResult(String t, String english, boolean llm) {
+                if (seq == latestSeq.get()) cb.onResult(t, english, llm);
+            }
+
+            @Override
+            public void onError(String message) {
+                if (seq == latestSeq.get()) cb.onError(message);
+            }
         });
+    }
+
+    /** Runs a check of the AI service and returns a short report line (background thread). */
+    public String diagnoseAi() {
+        StringBuilder b = new StringBuilder();
+        String key = prefs.llmKey();
+        if (key.isEmpty()) return "هوش مصنوعی: کلیدی وارد نشده";
+        try {
+            if (prefs.useGemini()) {
+                geminiAvailable = null;
+                geminiBadUntil.clear();
+                long t = System.currentTimeMillis();
+                List<String> ms = listGeminiModels(key);
+                b.append("Gemini: کلید معتبر ✓ (").append(System.currentTimeMillis() - t).append(" ms)\n");
+                b.append("مدل‌های سریع در دسترس: ").append(ms.isEmpty() ? "هیچ" : TextUtilsJoin(ms, 5)).append('\n');
+            }
+            long t0 = System.currentTimeMillis();
+            String[] r = callLlm("감사합니다", Lang.KO, key);
+            b.append("ترجمهٔ آزمایشی ✓ ").append(System.currentTimeMillis() - t0).append(" ms")
+                    .append(prefs.useGemini() ? " با " + lastModel : "").append(" ← ").append(r[0]);
+        } catch (Exception e) {
+            b.append("هوش مصنوعی ✗ ").append(netMessage(e));
+        }
+        return b.toString();
+    }
+
+    private static String TextUtilsJoin(List<String> l, int max) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < l.size() && i < max; i++) {
+            if (i > 0) b.append("، ");
+            b.append(l.get(i));
+        }
+        return b.toString();
+    }
+
+    /** Which offline models are on the phone (background thread). */
+    public String diagnoseOffline() {
+        try {
+            java.util.Set<com.google.mlkit.nl.translate.TranslateRemoteModel> set = com.google.android.gms.tasks.Tasks.await(
+                    com.google.mlkit.common.model.RemoteModelManager.getInstance()
+                            .getDownloadedModels(com.google.mlkit.nl.translate.TranslateRemoteModel.class),
+                    10, java.util.concurrent.TimeUnit.SECONDS);
+            StringBuilder b = new StringBuilder();
+            for (com.google.mlkit.nl.translate.TranslateRemoteModel m : set) {
+                if (b.length() > 0) b.append("، ");
+                b.append(m.getLanguage());
+            }
+            boolean ok = b.toString().contains("fa") && b.toString().contains("ko");
+            return "مدل‌های آفلاین " + (ok ? "✓ " : "✗ ") + (b.length() == 0 ? "هیچ مدلی دانلود نشده" : b.toString())
+                    + (ok ? "" : " (فارسی fa و کره‌ای ko لازم است؛ با کلید Gemini نیازی به آن‌ها نیست)");
+        } catch (Exception e) {
+            return "مدل‌های آفلاین ✗ " + e.getMessage();
+        }
     }
 
     private static String netMessage(Exception e) {
@@ -309,7 +395,12 @@ public final class TranslationEngine {
      */
     public void transcribeTranslate(final byte[] pcm, final Lang expected, final boolean forced, final AudioCallback cb) {
         final String key = prefs.geminiKey();
+        final long queuedAt = System.currentTimeMillis();
         audioIo.execute(() -> {
+            if (System.currentTimeMillis() - queuedAt > 30000) {   // too old to be useful: skip, keep up with the talk
+                main.post(cb::onNothing);
+                return;
+            }
             try {
                 JSONObject r = geminiAudio(pcm, expected, forced, key);
                 String lg = r.optString("lang", "none").toLowerCase();
@@ -371,17 +462,91 @@ public final class TranslationEngine {
     // ------------------------------------------------------------------ HTTP
 
     private volatile boolean geminiThinkingOk = true;
+    private volatile List<String> geminiAvailable = null;          // from models.list, for this key
+    private final Map<String, Long> geminiBadUntil = new ConcurrentHashMap<>();
+    private static final long GEMINI_BUDGET_MS = 25000;
 
-    /** Models tried in order when one is busy (HTTP 503/429/500) or not available (404). */
-    private java.util.List<String> geminiModels() {
-        java.util.LinkedHashSet<String> m = new java.util.LinkedHashSet<>();
+    /** Asks Google which models this key can use (so we never guess model names). */
+    public List<String> listGeminiModels(String key) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(
+                "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200").openConnection();
+        try {
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(12000);
+            conn.setRequestProperty("x-goog-api-key", key);
+            int code = conn.getResponseCode();
+            String resp = readAll(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+            if (code < 200 || code >= 300) throw new IOException(explainGemini(code, shortError(resp)));
+            JSONArray arr = new JSONObject(resp).optJSONArray("models");
+            List<String> out = new ArrayList<>();
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject m = arr.getJSONObject(i);
+                    String name = m.optString("name", "");
+                    if (name.startsWith("models/")) name = name.substring(7);
+                    JSONArray methods = m.optJSONArray("supportedGenerationMethods");
+                    boolean gen = false;
+                    if (methods != null) {
+                        for (int k = 0; k < methods.length(); k++) {
+                            if ("generateContent".equals(methods.optString(k))) gen = true;
+                        }
+                    }
+                    String low = name.toLowerCase();
+                    if (!gen || !low.startsWith("gemini") || !low.contains("flash")) continue;
+                    if (low.contains("tts") || low.contains("image") || low.contains("live") || low.contains("audio")
+                            || low.contains("embedding") || low.contains("thinking") || low.contains("computer")) continue;
+                    out.add(name);
+                }
+            }
+            // Fastest useful first: newest non-lite stable, then lite, then previews.
+            Collections.sort(out, (a, b) -> Double.compare(score(b), score(a)));
+            geminiAvailable = out;
+            return out;
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static double score(String name) {
+        String n = name.toLowerCase();
+        double v = 0;
+        Matcher mt = Pattern.compile("gemini-(\\d+(?:\\.\\d+)?)").matcher(n);
+        if (mt.find()) {
+            try {
+                v = Double.parseDouble(mt.group(1));
+            } catch (Exception ignored) {
+            }
+        }
+        double sc = v * 10;
+        if (n.contains("lite")) sc -= 4;
+        if (n.contains("preview") || n.contains("exp")) sc -= 25;
+        if (n.matches(".*-\\d{3}$") || n.matches(".*-\\d{2}-\\d{4}$")) sc -= 1;   // dated snapshot
+        if (n.endsWith("-latest")) sc -= 2;
+        return sc;
+    }
+
+    /** Models tried in order. Busy (503/429) models rest for 30 s; missing ones are skipped. */
+    private List<String> geminiModels() {
+        LinkedHashSet<String> m = new LinkedHashSet<>();
+        List<String> avail = geminiAvailable;
         String working = prefs.geminiWorkingModel();
-        if (!working.isEmpty()) m.add(working);
-        m.add(prefs.geminiModel());
-        m.add("gemini-3.5-flash");
-        m.add("gemini-3.8-flash");
-        m.add("gemini-3.1-flash-lite");
-        return new java.util.ArrayList<>(m);
+        String chosen = prefs.geminiModel();
+        if (!working.isEmpty() && (avail == null || avail.contains(working))) m.add(working);
+        if (avail == null || avail.contains(chosen)) m.add(chosen);
+        if (avail != null) {
+            for (int i = 0; i < avail.size() && i < 4; i++) m.add(avail.get(i));
+        } else {
+            m.add("gemini-3.5-flash");
+            m.add("gemini-3.1-flash-lite");
+        }
+        long now = System.currentTimeMillis();
+        List<String> out = new ArrayList<>();
+        for (String x : m) {
+            Long until = geminiBadUntil.get(x);
+            if (until == null || until < now) out.add(x);
+        }
+        if (out.isEmpty()) out.addAll(m);   // everything is resting: try anyway
+        return out;
     }
 
     private static final class HttpFail extends IOException {
@@ -396,33 +561,63 @@ public final class TranslationEngine {
     }
 
     private String callGemini(String sys, JSONArray parts, boolean json, String key) throws Exception {
+        if (geminiAvailable == null) {
+            try {
+                listGeminiModels(key);
+            } catch (Exception ignored) {
+                // fall back to known names
+            }
+        }
+        long deadline = System.currentTimeMillis() + GEMINI_BUDGET_MS;
         HttpFail last = null;
+        Exception lastNet = null;
         for (String model : geminiModels()) {
             for (int attempt = 0; attempt < 2; attempt++) {
+                if (System.currentTimeMillis() > deadline) break;
                 try {
                     String r = geminiOnce(model, sys, parts, json, key);
                     if (!model.equals(prefs.geminiWorkingModel())) prefs.setGeminiWorkingModel(model);
+                    lastModel = model;
                     return r;
                 } catch (HttpFail f) {
                     last = f;
-                    if (f.code == 400 && geminiThinkingOk && f.body.toLowerCase().contains("think")) {
+                    String low = f.body.toLowerCase();
+                    if (f.code == 400 && geminiThinkingOk && low.contains("think")) {
                         geminiThinkingOk = false;     // this model doesn't take the option: retry without it
                         attempt--;
                         continue;
                     }
-                    boolean busy = f.code == 503 || f.code == 500 || f.code == 429 || f.code == 504;
-                    boolean missing = f.code == 404 || (f.code == 400 && f.body.toLowerCase().contains("model"));
-                    if (busy && attempt == 0) {
-                        Thread.sleep(700);              // busy: wait a moment and try once more
-                        continue;
+                    if (f.code == 400 && (low.contains("api key") || low.contains("api_key"))) {
+                        throw new IOException(explainGemini(f.code, shortError(f.body)));   // bad key: stop now
                     }
-                    if (busy || missing) break;         // try the next model
-                    throw new IOException(explainGemini(f.code, shortError(f.body)));   // e.g. bad key
+                    if (f.code == 401 || f.code == 403) throw new IOException(explainGemini(f.code, shortError(f.body)));
+                    boolean busy = f.code == 503 || f.code == 500 || f.code == 429 || f.code == 504;
+                    if (busy) {
+                        if (attempt == 0 && System.currentTimeMillis() + 2000 < deadline) {
+                            Thread.sleep(500);        // busy: one quick retry
+                            continue;
+                        }
+                        geminiBadUntil.put(model, System.currentTimeMillis() + 30000);
+                        break;
+                    }
+                    if (f.code == 404) geminiBadUntil.put(model, Long.MAX_VALUE);   // model doesn't exist: never again
+                    break;                                        // other 400s (e.g. no audio support): next model, this request only
+                } catch (java.net.SocketTimeoutException e) {
+                    lastNet = e;
+                    geminiBadUntil.put(model, System.currentTimeMillis() + 30000);
+                    break;
                 }
             }
         }
         if (last != null) throw new IOException(explainGemini(last.code, shortError(last.body)));
-        throw new IOException("درخواست ناموفق");
+        if (lastNet != null) throw lastNet;
+        throw new IOException("زمان پاسخ Gemini تمام شد؛ اینترنت را بررسی کنید");
+    }
+
+    private volatile String lastModel = "";
+
+    public String lastModel() {
+        return lastModel;
     }
 
     private String geminiOnce(String model, String sys, JSONArray parts, boolean json, String key) throws Exception {
@@ -435,17 +630,18 @@ public final class TranslationEngine {
         contents.put(c);
         body.put("contents", contents);
         JSONObject gc = new JSONObject();
-        gc.put("temperature", 0.2);
         if (json) gc.put("responseMimeType", "application/json");
-        if (geminiThinkingOk) gc.put("thinkingConfig", new JSONObject().put("thinkingLevel", "minimal"));
+        if (geminiThinkingOk && !model.toLowerCase().contains("gemini-2")) {
+            gc.put("thinkingConfig", new JSONObject().put("thinkingLevel", "MINIMAL"));
+        }
         body.put("generationConfig", gc);
 
         HttpURLConnection conn = (HttpURLConnection) new URL(
                 "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent").openConnection();
         try {
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(30000);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(15000);
             conn.setDoOutput(true);
             conn.setRequestProperty("content-type", "application/json");
             conn.setRequestProperty("x-goog-api-key", key);
@@ -471,7 +667,7 @@ public final class TranslationEngine {
                     out.append(p.optString("text", ""));
                 }
             }
-            if (out.length() == 0) throw new IOException("پاسخ خالی");
+            if (out.length() == 0) throw new IOException("پاسخ خالی از " + model);
             return out.toString();
         } finally {
             conn.disconnect();
