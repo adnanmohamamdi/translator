@@ -55,6 +55,24 @@ public final class Prefs {
     }
     public void setModel(String v) { sp.edit().putString("model", v == null ? "" : v.trim()).apply(); }
 
+    // ---- AI provider: "gemini" (Google) or "anthropic" (Claude / GLM / compatible)
+    public String provider() { return sp.getString("provider", "gemini"); }
+    public void setProvider(String v) { sp.edit().putString("provider", v).apply(); }
+    public boolean useGemini() { return "gemini".equals(provider()); }
+
+    public String geminiKey() { return sp.getString("gemini_key", "").replaceAll("\\s+", ""); }
+    public void setGeminiKey(String v) { sp.edit().putString("gemini_key", v == null ? "" : v.trim()).apply(); }
+
+    public String geminiModel() {
+        String m = sp.getString("gemini_model", "").trim();
+        return m.isEmpty() ? "gemini-3.5-flash" : m;
+    }
+    public void setGeminiModel(String v) { sp.edit().putString("gemini_model", v == null ? "" : v.trim()).apply(); }
+
+    /** True when an AI translation service is configured. */
+    public boolean hasLlm() { return useGemini() ? !geminiKey().isEmpty() : !apiKey().isEmpty(); }
+    public String llmKey() { return useGemini() ? geminiKey() : apiKey(); }
+
     /** Which speech service worked last (index into the phone's list). */
     public int serviceIndex() { return sp.getInt("svc_idx", 0); }
     public void setServiceIndex(int i) { sp.edit().putInt("svc_idx", i).apply(); }

@@ -60,6 +60,7 @@ final class SpeechEngine implements RecognitionListener {
     private boolean auto;
     private boolean autoExtrasBroken;
     private boolean ready;
+    private boolean proven;      // the current service has worked at least once
     private int servicesTried;
     private int hardFailures;
     private String lastDetected;
@@ -275,6 +276,7 @@ final class SpeechEngine implements RecognitionListener {
             l.onNeedCompat(lang);
             return;
         }
+        proven = false;
         prefs.setServiceIndex((serviceIndex() + 1) % services.size());
         l.onDebug("امتحان سرویس بعدی: " + serviceName());
         final Lang lg = lang;
@@ -320,6 +322,7 @@ final class SpeechEngine implements RecognitionListener {
     @Override
     public void onReadyForSpeech(Bundle params) {
         ready = true;
+        proven = true;
         servicesTried = 0;
         main.removeCallbacks(watchdog);
         l.onDebug("میکروفون باز شد ✓ صحبت کنید");
@@ -392,6 +395,10 @@ final class SpeechEngine implements RecognitionListener {
         if (hard) hardFailures++;
         if (wasAuto && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
             l.onIdle();   // silence in conversation mode: just listen again
+            return;
+        }
+        if (wasAuto && proven) {
+            l.onIdle();   // a working service hiccuped: just listen again, don't stop the conversation
             return;
         }
         if (hard && hardFailures >= 2) {

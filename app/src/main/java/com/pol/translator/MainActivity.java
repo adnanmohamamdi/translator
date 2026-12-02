@@ -81,11 +81,15 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     private Turn turn;
     private Lang lastTurnLang;
     private TextView btnAuto;
+    private VoiceSegmenter segmenter;      // Gemini-based continuous listening
+    private int pendingChunks;
+    private boolean turnEndPending;
+    private boolean geminiErrorShown;
     private final Runnable turnEndRun = this::endTurnByPause;
     private final Runnable listenAutoRun = this::listenAuto;
     private Switch compatSwitch;
     private TextView apiResult;
-    private EditText baseInput;
+    private EditText baseInput, gemKeyInput, gemModelInput;
     private int partialSeq = 0;
 
     private final View[] screens = new View[4];
@@ -373,7 +377,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         if (autoMode) {
             setMicUi(null);
             main.removeCallbacks(listenAutoRun);
-            if (!ttsBusy) main.postDelayed(listenAutoRun, 60);
+            if (!ttsBusy) main.postDelayed(listenAutoRun, 300);
         }
     }
 
@@ -432,7 +436,124 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         btnAuto.setText("توقف");
         btnAuto.setBackground(ripple(round(GREEN, 22)));
         btnAuto.setTextColor(0xFF052E16);
-        listenAuto();
+        if (prefs.useGemini() && !prefs.geminiKey().isEmpty()) {
+            startGeminiAuto();
+        } else {
+            if (!prefs.hasLlm()) {
+                toast("برای گفتگوی خودکارِ پیوسته و بدون قطعی، کلید Google Gemini را در تنظیمات وارد کنید. فعلاً حالت ساده اجرا می‌شود.");
+            }
+            listenAuto();
+        }
+    }
+
+    // ---- Gemini continuous mode: the mic never stops; Gemini detects the language itself.
+
+    private void startGeminiAuto() {
+        pendingChunks = 0;
+        turnEndPending = false;
+        geminiErrorShown = false;
+        level.setColor(GREEN);
+        faceLevel.setColor(GREEN);
+        setStatus("گفتگوی خودکار (Gemini): گوش می‌دهم… هر دو نفر راحت صحبت کنید", true);
+        segmenter = new VoiceSegmenter(prefs.silenceMs(), prefs.turnPauseMs(), new VoiceSegmenter.Listener() {
+            @Override
+            public void onLevel(float lv) {
+                level.push(lv);
+                faceLevel.push(lv);
+            }
+
+            @Override
+            public void onSpeechStart() {
+                turnEndPending = false;
+                main.removeCallbacks(turnEndRun);
+                liveBubble.setBackground(round(0xFF0F1F17, 18, 0xFF1F5135));
+                liveBubble.setVisibility(View.VISIBLE);
+                liveOrig.setTextColor(GREEN);
+                liveOrig.setText("در حال شنیدن…");
+                liveTrans.setText("");
+                setEn(liveEn, "");
+            }
+
+            @Override
+            public void onChunk(byte[] pcm) {
+                geminiChunk(pcm);
+            }
+
+            @Override
+            public void onLongSilence() {
+                turnEndPending = true;
+                maybeEndTurn();
+            }
+        });
+        segmenter.start();
+    }
+
+    private void geminiChunk(byte[] pcm) {
+        pendingChunks++;
+        liveOrig.setText("در حال ترجمه…");
+        Lang expected = turn != null ? turn.lang : (lastTurnLang != null ? lastTurnLang.other() : Lang.FA);
+        tr.transcribeTranslate(pcm, expected, new TranslationEngine.AudioCallback() {
+            @Override
+            public void onResult(Lang l, String text, String translation, String english) {
+                pendingChunks--;
+                if (!autoMode) return;
+                geminiSegment(l, text, translation, english);
+                if (pendingChunks == 0) liveBubble.setVisibility(View.GONE);
+                maybeEndTurn();
+            }
+
+            @Override
+            public void onNothing() {
+                pendingChunks--;
+                if (pendingChunks == 0) liveBubble.setVisibility(View.GONE);
+                maybeEndTurn();
+            }
+
+            @Override
+            public void onError(String m) {
+                pendingChunks--;
+                if (pendingChunks == 0) liveBubble.setVisibility(View.GONE);
+                setStatus("خطای Gemini: " + m, false);
+                if (!geminiErrorShown) {
+                    geminiErrorShown = true;
+                    toast("خطای Gemini — جزئیات بالای صفحه و در تنظیمات (دکمهٔ آزمایش کلید)");
+                }
+                maybeEndTurn();
+            }
+        });
+    }
+
+    /** A translated chunk. Same speaker → added to the open turn; other speaker → previous turn closes. */
+    private void geminiSegment(Lang l, String text, String translation, String english) {
+        if (turn != null && l != turn.lang) finishTurn(false);
+        if (turn == null) {
+            turn = new Turn();
+            turn.lang = l;
+            turn.text.append(text);
+            turn.views = addBubble(l, text);
+            turn.best = translation;
+            turn.bestEn = english;
+        } else {
+            turn.text.append(' ').append(text);
+            turn.views[2].setText(turn.text.toString());
+            turn.best = turn.best + " " + translation;
+            turn.bestEn = (turn.bestEn == null || turn.bestEn.isEmpty()) ? english : turn.bestEn + " " + english;
+        }
+        turn.bestFor = turn.text.toString();
+        turn.bestIsLlm = true;
+        turn.views[0].setText(turn.best);
+        setEn(turn.views[3], turn.bestEn);
+        turn.views[1].setText(l.label + "  ·  Gemini");
+        updateFace(l, turn.text.toString(), turn.best, turn.bestEn);
+        scrollDown();
+        setStatus("گوش می‌دهم… (" + l.label + " ادامه دهد یا طرف مقابل جواب بدهد)", true);
+    }
+
+    private void maybeEndTurn() {
+        if (autoMode && turnEndPending && pendingChunks == 0 && turn != null) {
+            turnEndPending = false;
+            finishTurn(true);
+        }
     }
 
     private void stopAuto() {
@@ -441,6 +562,10 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         main.removeCallbacks(listenAutoRun);
         if (turn != null) finishTurn(false);
         if (speech.isActive()) speech.cancel();
+        if (segmenter != null) {
+            segmenter.stop();
+            segmenter = null;
+        }
         ttsBusy = false;
         btnAuto.setText("خودکار");
         btnAuto.setBackground(ripple(round(0xFF13281F, 22, 0xFF1F5135)));
@@ -452,7 +577,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     }
 
     private void listenAuto() {
-        if (!autoMode || ttsBusy || speech.isActive()) return;
+        if (!autoMode || ttsBusy || speech.isActive() || segmenter != null) return;
         // While someone's turn is open, expect them to continue; otherwise expect the other person.
         Lang primary = turn != null ? turn.lang : (lastTurnLang != null ? lastTurnLang.other() : Lang.FA);
         speech.start(primary, true);
@@ -610,6 +735,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             ttsBusy = true;
             main.removeCallbacks(listenAutoRun);
             if (speech.isActive()) speech.cancel();
+            if (segmenter != null) segmenter.setPaused(true);
             liveBubble.setVisibility(View.GONE);
             setStatus("در حال خواندن ترجمه…", true);
             if (!speak(translation, t.lang.other())) onTtsDone();
@@ -619,6 +745,14 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     private void onTtsDone() {
         if (!ttsBusy) return;
         ttsBusy = false;
+        if (segmenter != null) {
+            // A short delay so the end of the spoken translation isn't picked up.
+            main.postDelayed(() -> {
+                if (segmenter != null && !ttsBusy) segmenter.setPaused(false);
+            }, 250);
+            setStatus("گوش می‌دهم…", true);
+            return;
+        }
         if (autoMode) {
             main.removeCallbacks(listenAutoRun);
             main.postDelayed(listenAutoRun, 150);
@@ -980,8 +1114,8 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     private void accurateText() {
         final String t = textInput.getText().toString().trim();
         if (t.isEmpty()) return;
-        if (prefs.apiKey().isEmpty()) {
-            toast("برای ترجمهٔ دقیق، کلید API را در تنظیمات وارد کنید");
+        if (!prefs.hasLlm()) {
+            toast("برای ترجمهٔ دقیق، کلید API (Gemini یا Claude) را در تنظیمات وارد کنید");
             return;
         }
         textOutLabel.setText("در حال ترجمهٔ دقیق…");
@@ -1075,10 +1209,36 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         cd.addView(diagLog, lpm(-1, -2, 10));
         s.addView(cd, lpm(-1, -2, 14));
 
-        // AI translation (Claude or any Anthropic-compatible service such as z.ai GLM)
+        // AI service: Google Gemini (recommended) or Claude / GLM (Anthropic-compatible)
         LinearLayout c3 = card();
-        c3.addView(text("ترجمهٔ دقیق با هوش مصنوعی (اختیاری)", 16, TEXT, true));
-        c3.addView(text("بدون کلید، همه‌چیز با مدل آفلاین گوشی ترجمه می‌شود (سریع، ولی ساده‌تر). با کلید API، ترجمهٔ نهایی هر جمله با توجه به ادامهٔ گفتگو دقیق‌تر می‌شود. سرویس کلیدتان را انتخاب کنید:", 13, MUTED, false), lpm(-1, -2, 6));
+        c3.addView(text("ترجمهٔ دقیق و گفتگوی خودکار با هوش مصنوعی", 16, TEXT, true));
+        c3.addView(text("بدون کلید، ترجمه با مدل آفلاین گوشی انجام می‌شود (سریع ولی ساده‌تر). با کلید، ترجمه دقیق و با لحن انتخابی است.\n«Google Gemini» پیشنهاد می‌شود: کلید رایگان دارد و گفتگوی خودکار پیوسته (تشخیص زبان از روی صدا، بدون قطعی) فقط با آن کار می‌کند.", 13, MUTED, false), lpm(-1, -2, 6));
+
+        LinearLayout prov = hbox();
+        prov.setBackground(round(BG, 14));
+        prov.setPadding(dp(4), dp(4), dp(4), dp(4));
+        final TextView pGem = button("Google Gemini", BG, SOFT, 11);
+        final TextView pAnt = button("Claude / GLM", BG, SOFT, 11);
+        prov.addView(pGem, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        LinearLayout.LayoutParams pa = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        pa.setMarginStart(dp(4));
+        prov.addView(pAnt, pa);
+        c3.addView(prov, lpm(-1, -2, 10));
+
+        // Gemini fields
+        final LinearLayout gemBox = vbox();
+        gemBox.addView(text("کلید رایگان را از aistudio.google.com/apikey بگیرید (با حساب گوگل، «Create API key»).", 12, MUTED, false), lpm(-1, -2, 8));
+        gemBox.addView(text("کلید Gemini", 12, MUTED, false), lpm(-1, -2, 8));
+        gemKeyInput = input("AIza…", prefs.geminiKey());
+        gemKeyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        gemBox.addView(gemKeyInput, lpm(-1, dp(48), 4));
+        gemBox.addView(text("مدل", 12, MUTED, false), lpm(-1, -2, 8));
+        gemModelInput = input("gemini-3.5-flash", prefs.geminiModel());
+        gemBox.addView(gemModelInput, lpm(-1, dp(48), 4));
+        c3.addView(gemBox);
+
+        // Claude / GLM fields
+        final LinearLayout antBox = vbox();
         LinearLayout presets = hbox();
         TextView pClaude = button("Claude (Anthropic)", BG, SOFT, 11);
         TextView pGlm = button("GLM (z.ai)", BG, SOFT, 11);
@@ -1096,27 +1256,53 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         LinearLayout.LayoutParams pg = new LinearLayout.LayoutParams(0, dp(44), 1f);
         pg.setMarginStart(dp(8));
         presets.addView(pGlm, pg);
-        c3.addView(presets, lpm(-1, -2, 10));
-        c3.addView(text("آدرس سرویس", 12, MUTED, false), lpm(-1, -2, 10));
+        antBox.addView(presets, lpm(-1, -2, 10));
+        antBox.addView(text("توجه: اشتراک Claude Pro شامل API نیست؛ کلید API باید در console.anthropic.com اعتبار (Billing) داشته باشد.", 12, MUTED, false), lpm(-1, -2, 8));
+        antBox.addView(text("آدرس سرویس", 12, MUTED, false), lpm(-1, -2, 10));
         baseInput = input("https://api.anthropic.com", prefs.baseUrl());
-        c3.addView(baseInput, lpm(-1, dp(48), 4));
-        c3.addView(text("نام مدل", 12, MUTED, false), lpm(-1, -2, 8));
+        antBox.addView(baseInput, lpm(-1, dp(48), 4));
+        antBox.addView(text("نام مدل", 12, MUTED, false), lpm(-1, -2, 8));
         modelInput = input("claude-haiku-5-5", prefs.model());
-        c3.addView(modelInput, lpm(-1, dp(48), 4));
-        c3.addView(text("کلید API", 12, MUTED, false), lpm(-1, -2, 8));
+        antBox.addView(modelInput, lpm(-1, dp(48), 4));
+        antBox.addView(text("کلید API", 12, MUTED, false), lpm(-1, -2, 8));
         keyInput = input("کلید را اینجا بچسبانید", prefs.apiKey());
         keyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        c3.addView(keyInput, lpm(-1, dp(48), 4));
+        antBox.addView(keyInput, lpm(-1, dp(48), 4));
+        c3.addView(antBox);
+
+        final Runnable showProv = () -> {
+            boolean g = prefs.useGemini();
+            pGem.setBackground(ripple(round(g ? AMBER : BG, 11)));
+            pGem.setTextColor(g ? AMBER_DARK : SOFT);
+            pAnt.setBackground(ripple(round(!g ? AMBER : BG, 11)));
+            pAnt.setTextColor(!g ? AMBER_DARK : SOFT);
+            gemBox.setVisibility(g ? View.VISIBLE : View.GONE);
+            antBox.setVisibility(g ? View.GONE : View.VISIBLE);
+        };
+        pGem.setOnClickListener(v -> {
+            prefs.setProvider("gemini");
+            showProv.run();
+            refreshSettings();
+        });
+        pAnt.setOnClickListener(v -> {
+            prefs.setProvider("anthropic");
+            showProv.run();
+            refreshSettings();
+        });
+        showProv.run();
+
         TextView save = button("ذخیره و آزمایش", AMBER, AMBER_DARK, 12);
         apiResult = text("", 13, MUTED, false);
         apiResult.setTextIsSelectable(true);
         save.setOnClickListener(v -> {
+            prefs.setGeminiKey(gemKeyInput.getText().toString());
+            prefs.setGeminiModel(gemModelInput.getText().toString());
             prefs.setBaseUrl(baseInput.getText().toString());
             prefs.setModel(modelInput.getText().toString());
             prefs.setApiKey(keyInput.getText().toString());
             refreshSettings();
             hideKeyboard();
-            if (prefs.apiKey().isEmpty()) {
+            if (!prefs.hasLlm()) {
                 apiResult.setTextColor(MUTED);
                 apiResult.setText("کلیدی وارد نشده؛ ترجمه فقط آفلاین انجام می‌شود.");
                 return;
@@ -1127,7 +1313,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
                 @Override
                 public void onResult(String r, String en, boolean llm) {
                     apiResult.setTextColor(GREEN);
-                    apiResult.setText("کلید کار می‌کند ✓\nنمونه: «안녕하세요, 만나서 반갑습니다.» ← " + r
+                    apiResult.setText("کلید کار می‌کند ✓ (" + (prefs.useGemini() ? "Gemini" : "Claude/GLM") + ")\nنمونه: «안녕하세요, 만나서 반갑습니다.» ← " + r
                             + (en == null || en.isEmpty() ? "" : "\nEN: " + en));
                 }
 
@@ -1178,7 +1364,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
                 "مثل «متعادل»، ولی Claude جمله‌های قبلی گفتگو را هم می‌بیند و برای پایان جمله کمی بیشتر صبر می‌شود؛ مناسب پزشک، اداره و قرارداد."
         };
         String d = desc[mode];
-        if (mode != Prefs.MODE_FAST && prefs.apiKey().isEmpty()) d += "\n(کلید API وارد نشده؛ فعلاً ترجمه آفلاین است.)";
+        if (mode != Prefs.MODE_FAST && !prefs.hasLlm()) d += "\n(کلید API وارد نشده؛ فعلاً ترجمه آفلاین است.)";
         modeDesc.setText(d);
         refreshChips();
     }
@@ -1195,9 +1381,9 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         prefs.setFormal(!prefs.formal());
         refreshTone();
         toast((prefs.formal() ? "لحن رسمی" : "لحن دوستانه")
-                + (prefs.apiKey().isEmpty() ? " — لحن فقط در ترجمهٔ دقیق (با کلید API) اعمال می‌شود؛ ترجمهٔ آفلاین لحن را تغییر نمی‌دهد" : ""));
+                + (!prefs.hasLlm() ? " — لحن فقط در ترجمهٔ دقیق (با کلید API) اعمال می‌شود؛ ترجمهٔ آفلاین لحن را تغییر نمی‌دهد" : ""));
         // Re-translate the text screen with the new tone.
-        if (textInput != null && !textInput.getText().toString().trim().isEmpty() && !prefs.apiKey().isEmpty()) {
+        if (textInput != null && !textInput.getText().toString().trim().isEmpty() && prefs.hasLlm()) {
             accurateText();
         }
     }
