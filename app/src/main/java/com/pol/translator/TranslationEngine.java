@@ -188,19 +188,25 @@ public final class TranslationEngine {
                 .append("Translate the speaker's utterance from ").append(from.english)
                 .append(" into ").append(to.english).append(". ")
                 .append("Output ONLY the translation: no quotes, notes, romanization or explanations. ")
-                .append("Preserve meaning, tone, names, numbers, dates and units exactly. ")
+                .append("Preserve meaning, names, numbers, dates and units exactly. ")
                 .append("The input comes from speech recognition and may contain recognition errors or missing punctuation; ")
                 .append("infer the most likely intended meaning, using the conversation context if given. ");
+        boolean formal = prefs.formal();
         if (to == Lang.KO) {
-            sys.append(prefs.formal()
-                    ? "Use natural polite Korean (존댓말, -요/-습니다 endings). "
-                    : "Use natural casual Korean (반말). ");
+            sys.append(formal
+                    ? "REGISTER: FORMAL. Use natural polite, respectful Korean (존댓말 with -습니다/-요 endings, honorifics where appropriate). "
+                    : "REGISTER: FRIENDLY. Use natural casual, friendly Korean (반말, as between close friends). ");
         } else {
-            sys.append("Write natural, polite, everyday Persian in Persian script, as an Iranian native speaker would say it. ");
+            sys.append(formal
+                    ? "REGISTER: FORMAL. Write polite, respectful Persian in Persian script, addressing the listener as «شما», as in an office, with a doctor or with a stranger (natural, not stiff). "
+                    : "REGISTER: FRIENDLY. Write warm, colloquial everyday Persian (محاوره‌ای و خودمانی) in Persian script, addressing the listener as «تو», as between friends. ");
         }
+        sys.append("Apply this register even if the original speaker used a different one. ");
         if (withEn) {
             sys.append("After the translation, write a line containing only ").append(EN_MARK)
-                    .append(" and then an accurate English translation of the same utterance (for the user to double-check). ");
+                    .append(" and then an accurate English translation of the same utterance in the same register")
+                    .append(formal ? " (polite, professional English)" : " (casual, friendly English)")
+                    .append(" (for the user to double-check). ");
         }
 
         StringBuilder user = new StringBuilder();

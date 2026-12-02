@@ -94,7 +94,8 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     // conversation
     private ScrollView msgScroll;
     private LinearLayout msgList;
-    private TextView emptyHint, statusText, chipMode, chipNoise;
+    private TextView emptyHint, statusText, chipMode, chipNoise, chipTone, textTone;
+    private Switch toneSwitch;
     private LinearLayout liveBubble;
     private TextView liveOrig, liveTrans, liveEn;
     private TextView faceBottomEn, textOutEn, diagLog;
@@ -698,6 +699,13 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         LinearLayout.LayoutParams cp = lp(-2, -2);
         cp.setMarginStart(dp(6));
         head.addView(chipNoise, cp);
+        chipTone = chip();
+        chipTone.setClickable(true);
+        chipTone.setFocusable(true);
+        chipTone.setOnClickListener(v -> toggleTone());
+        LinearLayout.LayoutParams ct = lp(-2, -2);
+        ct.setMarginStart(dp(6));
+        head.addView(chipTone, ct);
         s.addView(head);
 
         statusText = text("آماده", 13, MUTED, false);
@@ -859,7 +867,14 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             if (!out.isEmpty() && !OUT_HINT.equals(out)) textInput.setText(out);
             else quickText();
         });
-        s.addView(textDir, lpm(-1, dp(48), 12));
+        LinearLayout dirRow = hbox();
+        dirRow.addView(textDir, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        textTone = button("", SURF, TEXT, 14);
+        textTone.setOnClickListener(v -> toggleTone());
+        LinearLayout.LayoutParams tt = new LinearLayout.LayoutParams(dp(120), dp(48));
+        tt.setMarginStart(dp(8));
+        dirRow.addView(textTone, tt);
+        s.addView(dirRow, lpm(-1, -2, 12));
 
         LinearLayout inCard = card();
         textInput = new EditText(this);
@@ -1029,7 +1044,12 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
                     refreshChips();
                 });
         addSwitch(c2, "پخش خودکار ترجمه", "ترجمه با صدای بلند برای طرف مقابل خوانده شود", prefs.autoSpeak(), prefs::setAutoSpeak);
-        addSwitch(c2, "کره‌ای مؤدبانه (존댓말)", "مناسب صحبت با غریبه‌ها، اداره، پزشک و محیط کار", prefs.formal(), prefs::setFormal);
+        toneSwitch = addSwitch(c2, "لحن رسمی",
+                "روشن: رسمی و مؤدبانه (شما · 존댓말) برای اداره، پزشک و غریبه‌ها\nخاموش: دوستانه و خودمانی (تو · 반말) برای دوستان\nاز بالای صفحهٔ گفتگو و متن هم با یک ضربه عوض می‌شود.",
+                prefs.formal(), v -> {
+                    prefs.setFormal(v);
+                    refreshTone();
+                });
         addSwitch(c2, "نمایش ترجمهٔ انگلیسی (EN)", "کنار همهٔ ترجمه‌ها یک ترجمهٔ انگلیسی هم نشان داده می‌شود تا درستی ترجمه را بررسی کنید",
                 prefs.showEnglish(), prefs::setShowEnglish);
         s.addView(c2, lpm(-1, -2, 14));
@@ -1168,6 +1188,36 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         String[] names = {"سریع", "متعادل", "دقیق"};
         chipMode.setText("حالت: " + names[prefs.mode()]);
         chipNoise.setText(prefs.advancedNoise() ? "ضدنویز: قوی" : "ضدنویز: عادی");
+        refreshTone();
+    }
+
+    private void toggleTone() {
+        prefs.setFormal(!prefs.formal());
+        refreshTone();
+        toast((prefs.formal() ? "لحن رسمی" : "لحن دوستانه")
+                + (prefs.apiKey().isEmpty() ? " — لحن فقط در ترجمهٔ دقیق (با کلید API) اعمال می‌شود؛ ترجمهٔ آفلاین لحن را تغییر نمی‌دهد" : ""));
+        // Re-translate the text screen with the new tone.
+        if (textInput != null && !textInput.getText().toString().trim().isEmpty() && !prefs.apiKey().isEmpty()) {
+            accurateText();
+        }
+    }
+
+    private void refreshTone() {
+        boolean f = prefs.formal();
+        String label = f ? "لحن: رسمی" : "لحن: دوستانه";
+        int bg = f ? 0xFF1E293B : 0xFF2A1F0B;
+        int fg = f ? 0xFFCBD5E1 : AMBER_TXT;
+        if (chipTone != null) {
+            chipTone.setText(label);
+            chipTone.setBackground(ripple(round(bg, 14)));
+            chipTone.setTextColor(fg);
+        }
+        if (textTone != null) {
+            textTone.setText(label);
+            textTone.setBackground(ripple(round(bg, 14)));
+            textTone.setTextColor(fg);
+        }
+        if (toneSwitch != null && toneSwitch.isChecked() != f) toneSwitch.setChecked(f);
     }
 
     private void downloadModels() {
