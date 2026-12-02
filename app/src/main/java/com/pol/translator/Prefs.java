@@ -55,6 +55,14 @@ public final class Prefs {
     }
     public void setModel(String v) { sp.edit().putString("model", v == null ? "" : v.trim()).apply(); }
 
+    /** Which speech service worked last (index into the phone's list). */
+    public int serviceIndex() { return sp.getInt("svc_idx", 0); }
+    public void setServiceIndex(int i) { sp.edit().putInt("svc_idx", i).apply(); }
+
+    /** Show an English translation next to everything (to double-check). */
+    public boolean showEnglish() { return sp.getBoolean("show_english", true); }
+    public void setShowEnglish(boolean v) { sp.edit().putBoolean("show_english", v).apply(); }
+
     /** In auto conversation mode: how long a pause ends a speaker's whole turn. */
     public int turnPauseMs() {
         int m = mode();

@@ -32,7 +32,8 @@ import java.util.concurrent.Executors;
 public final class TranslationEngine {
 
     public interface Callback {
-        void onResult(String text, boolean fromLlm);
+        /** @param english English translation ("" if turned off or unavailable) */
+        void onResult(String text, String english, boolean fromLlm);
         void onError(String message);
     }
 
@@ -45,6 +46,8 @@ public final class TranslationEngine {
     private final ExecutorService io = Executors.newFixedThreadPool(2);
     private final Translator koToFa;
     private final Translator faToKo;
+    private final Translator koToEn;
+    private final Translator faToEn;
     private final ArrayList<String[]> history = new ArrayList<>();
     private volatile boolean modelsReady = false;
 
@@ -57,6 +60,14 @@ public final class TranslationEngine {
         faToKo = Translation.getClient(new TranslatorOptions.Builder()
                 .setSourceLanguage(TranslateLanguage.PERSIAN)
                 .setTargetLanguage(TranslateLanguage.KOREAN)
+                .build());
+        koToEn = Translation.getClient(new TranslatorOptions.Builder()
+                .setSourceLanguage(TranslateLanguage.KOREAN)
+                .setTargetLanguage(TranslateLanguage.ENGLISH)
+                .build());
+        faToEn = Translation.getClient(new TranslatorOptions.Builder()
+                .setSourceLanguage(TranslateLanguage.PERSIAN)
+                .setTargetLanguage(TranslateLanguage.ENGLISH)
                 .build());
     }
 
@@ -72,20 +83,43 @@ public final class TranslationEngine {
                         .addOnSuccessListener(v2 -> {
                             modelsReady = true;
                             cb.onStatus("آماده — مدل‌های آفلاین نصب هستند", true);
+                            koToEn.downloadModelIfNeeded(cond);
+                            faToEn.downloadModelIfNeeded(cond);
                         })
                         .addOnFailureListener(e -> cb.onStatus("دانلود مدل فارسی→کره‌ای ناموفق بود؛ اینترنت را بررسی کنید", false)))
                 .addOnFailureListener(e -> cb.onStatus("دانلود مدل کره‌ای→فارسی ناموفق بود؛ اینترنت را بررسی کنید", false));
     }
 
-    /** Fast on-device translation. */
+    /** Fast on-device translation (plus English, in parallel, if turned on). */
     public void translateQuick(String text, Lang from, final Callback cb) {
         if (text == null || text.trim().isEmpty()) return;
         Translator t = from == Lang.KO ? koToFa : faToKo;
+        final boolean withEn = prefs.showEnglish();
+        final String[] res = new String[]{null, ""};
+        final int[] left = new int[]{withEn ? 2 : 1};
+        final boolean[] failed = new boolean[]{false};
+        final Runnable done = () -> {
+            if (--left[0] == 0 && !failed[0]) cb.onResult(res[0], res[1], false);
+        };
         t.translate(text)
-                .addOnSuccessListener(r -> cb.onResult(r, false))
-                .addOnFailureListener(e -> cb.onError(modelsReady
-                        ? "خطای ترجمهٔ آفلاین: " + e.getMessage()
-                        : "مدل‌های آفلاین هنوز آماده نیستند"));
+                .addOnSuccessListener(r -> {
+                    res[0] = r;
+                    done.run();
+                })
+                .addOnFailureListener(e -> {
+                    failed[0] = true;
+                    cb.onError(modelsReady
+                            ? "خطای ترجمهٔ آفلاین: " + e.getMessage()
+                            : "مدل‌های آفلاین هنوز آماده نیستند");
+                });
+        if (withEn) {
+            (from == Lang.KO ? koToEn : faToEn).translate(text)
+                    .addOnSuccessListener(r -> {
+                        res[1] = r;
+                        done.run();
+                    })
+                    .addOnFailureListener(e -> done.run());
+        }
     }
 
     /** Best-quality translation for a finished sentence. */
@@ -98,8 +132,8 @@ public final class TranslationEngine {
         }
         io.execute(() -> {
             try {
-                final String r = callClaude(text, from, key);
-                main.post(() -> cb.onResult(r, true));
+                final String[] r = callClaude(text, from, key);
+                main.post(() -> cb.onResult(r[0], r[1], true));
             } catch (Exception e) {
                 main.post(() -> translateQuick(text, from, cb));
             }
@@ -115,8 +149,8 @@ public final class TranslationEngine {
         }
         io.execute(() -> {
             try {
-                final String r = callClaude("안녕하세요, 만나서 반갑습니다.", Lang.KO, key);
-                main.post(() -> cb.onResult(r, true));
+                final String[] r = callClaude("안녕하세요, 만나서 반갑습니다.", Lang.KO, key);
+                main.post(() -> cb.onResult(r[0], r[1], true));
             } catch (Exception e) {
                 String m = e.getMessage();
                 if (e instanceof java.net.UnknownHostException) m = "به سرور وصل نشد؛ اینترنت یا آدرس سرویس را بررسی کنید";
@@ -138,10 +172,16 @@ public final class TranslationEngine {
     public void close() {
         koToFa.close();
         faToKo.close();
+        koToEn.close();
+        faToEn.close();
         io.shutdown();
     }
 
-    private String callClaude(String text, Lang from, String key) throws Exception {
+    private static final String EN_MARK = "###EN###";
+
+    /** @return {translation, english} */
+    private String[] callClaude(String text, Lang from, String key) throws Exception {
+        final boolean withEn = prefs.showEnglish();
         Lang to = from.other();
         StringBuilder sys = new StringBuilder();
         sys.append("You are an expert live interpreter between Korean and Persian (Farsi). ")
@@ -157,6 +197,10 @@ public final class TranslationEngine {
                     : "Use natural casual Korean (반말). ");
         } else {
             sys.append("Write natural, polite, everyday Persian in Persian script, as an Iranian native speaker would say it. ");
+        }
+        if (withEn) {
+            sys.append("After the translation, write a line containing only ").append(EN_MARK)
+                    .append(" and then an accurate English translation of the same utterance (for the user to double-check). ");
         }
 
         StringBuilder user = new StringBuilder();
@@ -214,8 +258,14 @@ public final class TranslationEngine {
                 if ("text".equals(b.optString("type"))) out.append(b.optString("text"));
             }
             String r = out.toString().trim();
+            String en = "";
+            int k = r.indexOf(EN_MARK);
+            if (k >= 0) {
+                en = r.substring(k + EN_MARK.length()).trim();
+                r = r.substring(0, k).trim();
+            }
             if (r.isEmpty()) throw new IOException("empty response");
-            return r;
+            return new String[]{r, en};
         } finally {
             c.disconnect();
         }

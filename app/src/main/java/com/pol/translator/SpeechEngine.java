@@ -2,8 +2,8 @@ package com.pol.translator;
 
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.pm.ResolveInfo;
 import android.content.Intent;
+import android.content.pm.ResolveInfo;
 import android.media.AudioFormat;
 import android.os.Build;
 import android.os.Bundle;
@@ -18,7 +18,13 @@ import android.speech.SpeechRecognizer;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Streaming speech recognition (partial results while the person is still talking). */
+/**
+ * Streaming speech recognition (partial results while the person is still talking).
+ *
+ * Phones differ a lot (e.g. Xiaomi/HyperOS): a recognition service may not answer at all.
+ * So we keep a list of the services on the phone, watch whether the chosen one responds,
+ * and move on to the next one automatically, remembering the one that works.
+ */
 final class SpeechEngine implements RecognitionListener {
 
     interface Listener {
@@ -30,83 +36,119 @@ final class SpeechEngine implements RecognitionListener {
         void onMessage(String message);
         /** The in-app recognizer can't work on this phone: switch to Google's voice window. */
         void onNeedCompat(Lang lang);
+        /** Step-by-step log for the speech test in settings. */
+        void onDebug(String line);
     }
+
+    private static final String GSA = "com.google.android.googlequicksearchbox";
+    private static final int WATCHDOG_MS = 3000;
 
     private final Context ctx;
     private final Prefs prefs;
     private final Listener l;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final List<ComponentName> services = new ArrayList<>();   // null entry = phone default
 
     private SpeechRecognizer rec;
+    private int recService = -2;
     private NoisePipe pipe;
     private Lang lang = Lang.FA;
     private boolean active;
     private boolean usedAdvanced;
     private boolean gotResult;
     private boolean advancedBroken;
-    private int hardFailures;
-    private ComponentName service;
     private boolean auto;
+    private boolean autoExtrasBroken;
+    private boolean ready;
+    private int servicesTried;
+    private int hardFailures;
     private String lastDetected;
+
+    private final Runnable watchdog = this::onWatchdog;
 
     SpeechEngine(Context ctx, Prefs prefs, Listener l) {
         this.ctx = ctx;
         this.prefs = prefs;
         this.l = l;
-        service = findGoogleService(ctx);
+        findServices();
     }
 
-    /** Prefer Google's recognizer (e.g. on Samsung the default one may not know Persian). */
-    private static ComponentName findGoogleService(Context ctx) {
+    private void findServices() {
+        services.clear();
+        List<ComponentName> google = new ArrayList<>();
+        List<ComponentName> others = new ArrayList<>();
         try {
             List<ResolveInfo> list = ctx.getPackageManager()
                     .queryIntentServices(new Intent(RecognitionService.SERVICE_INTERFACE), 0);
-            ComponentName fallback = null;
-            for (ResolveInfo ri : list) {
-                if (ri.serviceInfo == null) continue;
-                String pkg = ri.serviceInfo.packageName;
-                ComponentName cn = new ComponentName(pkg, ri.serviceInfo.name);
-                if ("com.google.android.googlequicksearchbox".equals(pkg)) return cn;
-                if (fallback == null && pkg.contains("google")) fallback = cn;
+            if (list != null) {
+                for (ResolveInfo ri : list) {
+                    if (ri.serviceInfo == null) continue;
+                    ComponentName cn = new ComponentName(ri.serviceInfo.packageName, ri.serviceInfo.name);
+                    if (GSA.equals(cn.getPackageName())) google.add(0, cn);
+                    else if (cn.getPackageName().contains("google")) google.add(cn);
+                    else others.add(cn);
+                }
             }
-            return fallback;
-        } catch (Exception e) {
-            return null;
+        } catch (Exception ignored) {
         }
+        services.addAll(google);
+        services.addAll(others);
+        services.add(null);
+    }
+
+    private int serviceIndex() {
+        int i = prefs.serviceIndex();
+        return (i < 0 || i >= services.size()) ? 0 : i;
+    }
+
+    static String nameOf(ComponentName cn) {
+        if (cn == null) return "پیش‌فرض گوشی";
+        String p = cn.getPackageName();
+        if (GSA.equals(p)) return "برنامهٔ Google";
+        if ("com.google.android.tts".equals(p)) return "سرویس گفتار Google";
+        return p;
     }
 
     String serviceName() {
-        if (service == null) return "پیش‌فرض گوشی";
-        return "com.google.android.googlequicksearchbox".equals(service.getPackageName())
-                ? "Google" : service.getPackageName();
+        return nameOf(services.get(serviceIndex()));
+    }
+
+    String allServices() {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < services.size(); i++) {
+            if (i > 0) b.append("، ");
+            b.append(nameOf(services.get(i)));
+        }
+        return b.toString();
     }
 
     boolean available() {
-        return service != null || SpeechRecognizer.isRecognitionAvailable(ctx);
+        return services.size() > 1 || SpeechRecognizer.isRecognitionAvailable(ctx);
     }
 
     boolean isActive() {
         return active;
     }
 
-    Lang lang() {
-        return lang;
+    boolean isAuto() {
+        return auto;
     }
 
-    boolean advancedActive() {
-        return Build.VERSION.SDK_INT >= 33 && prefs.advancedNoise() && !advancedBroken;
+    Lang lang() {
+        return lang;
     }
 
     String lastDetected() {
         return lastDetected;
     }
 
-    boolean isAuto() {
-        return auto;
+    boolean advancedActive() {
+        return Build.VERSION.SDK_INT >= 33 && prefs.advancedNoise() && !advancedBroken;
     }
 
     void start(Lang language) {
-        start(language, false);
+        servicesTried = 0;
+        startInternal(language, false);
     }
 
     /**
@@ -114,18 +156,37 @@ final class SpeechEngine implements RecognitionListener {
      *                   spoken (the caller decides by script / detected language).
      */
     void start(Lang language, boolean autoDetect) {
+        servicesTried = 0;
+        startInternal(language, autoDetect);
+    }
+
+    private void startInternal(Lang language, boolean autoDetect) {
         cancel();
         lang = language;
         auto = autoDetect;
         lastDetected = null;
         gotResult = false;
         usedAdvanced = false;
-        if (rec == null) {
-            rec = service != null
-                    ? SpeechRecognizer.createSpeechRecognizer(ctx, service)
-                    : SpeechRecognizer.createSpeechRecognizer(ctx);
-            rec.setRecognitionListener(this);
+        ready = false;
+
+        int idx = serviceIndex();
+        if (rec == null || recService != idx) {
+            if (rec != null) rec.destroy();
+            ComponentName cn = services.get(idx);
+            try {
+                rec = cn != null ? SpeechRecognizer.createSpeechRecognizer(ctx, cn)
+                        : SpeechRecognizer.createSpeechRecognizer(ctx);
+                rec.setRecognitionListener(this);
+                recService = idx;
+            } catch (Exception e) {
+                rec = null;
+                l.onDebug("ساخت سرویس «" + nameOf(cn) + "» ناموفق: " + e.getMessage());
+                nextService();
+                return;
+            }
         }
+        l.onDebug("سرویس: " + nameOf(services.get(idx)) + " · زبان: " + language.tag + (autoDetect ? " · خودکار" : ""));
+
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.tag);
@@ -135,9 +196,8 @@ final class SpeechEngine implements RecognitionListener {
         i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.getPackageName());
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, prefs.silenceMs());
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, prefs.silenceMs());
-        if (autoDetect) {
+        if (autoDetect && !autoExtrasBroken) {
             Lang other = language.other();
-            // Google's recognizer accepts extra languages for the same utterance.
             i.putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", new String[]{other.tag});
             if (Build.VERSION.SDK_INT >= 34) {
                 ArrayList<String> both = new ArrayList<>();
@@ -169,6 +229,7 @@ final class SpeechEngine implements RecognitionListener {
                 i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
                 i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, NoisePipe.RATE);
                 usedAdvanced = true;
+                l.onDebug("حذف نویز پیشرفته: روشن");
             } catch (Exception e) {
                 cleanupPipe();
                 advancedBroken = true;
@@ -180,10 +241,45 @@ final class SpeechEngine implements RecognitionListener {
         } catch (Exception e) {
             active = false;
             cleanupPipe();
-            l.onNeedCompat(language);
+            l.onDebug("شروع شنیدن ناموفق: " + e.getMessage());
+            nextService();
             return;
         }
+        main.removeCallbacks(watchdog);
+        main.postDelayed(watchdog, WATCHDOG_MS);
         l.onListening(language);
+    }
+
+    /** The service didn't answer at all: try the next one on the phone. */
+    private void onWatchdog() {
+        if (!active || ready) return;
+        l.onDebug("سرویس «" + serviceName() + "» در " + (WATCHDOG_MS / 1000) + " ثانیه پاسخ نداد");
+        active = false;
+        cleanupPipe();
+        nextService();
+    }
+
+    private void nextService() {
+        if (rec != null) {
+            try {
+                rec.destroy();
+            } catch (Exception ignored) {
+            }
+            rec = null;
+        }
+        servicesTried++;
+        if (servicesTried >= services.size()) {
+            servicesTried = 0;
+            l.onDebug("هیچ سرویس گفتاری پاسخ نداد");
+            l.onIdle();
+            l.onNeedCompat(lang);
+            return;
+        }
+        prefs.setServiceIndex((serviceIndex() + 1) % services.size());
+        l.onDebug("امتحان سرویس بعدی: " + serviceName());
+        final Lang lg = lang;
+        final boolean a = auto;
+        main.postDelayed(() -> startInternal(lg, a), 200);
     }
 
     /** Finish the sentence now and deliver the final result. */
@@ -194,7 +290,13 @@ final class SpeechEngine implements RecognitionListener {
 
     /** Abort without a result. */
     void cancel() {
-        if (rec != null && active) rec.cancel();
+        main.removeCallbacks(watchdog);
+        if (rec != null && active) {
+            try {
+                rec.cancel();
+            } catch (Exception ignored) {
+            }
+        }
         cleanupPipe();
         active = false;
     }
@@ -217,14 +319,21 @@ final class SpeechEngine implements RecognitionListener {
 
     @Override
     public void onReadyForSpeech(Bundle params) {
+        ready = true;
+        servicesTried = 0;
+        main.removeCallbacks(watchdog);
+        l.onDebug("میکروفون باز شد ✓ صحبت کنید");
     }
 
     @Override
     public void onBeginningOfSpeech() {
+        ready = true;
+        l.onDebug("شروع صحبت شنیده شد");
     }
 
     @Override
     public void onRmsChanged(float rmsdB) {
+        ready = true;
         if (!usedAdvanced) l.onLevel(Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f)));
     }
 
@@ -234,14 +343,18 @@ final class SpeechEngine implements RecognitionListener {
 
     @Override
     public void onEndOfSpeech() {
+        l.onDebug("پایان صحبت");
         if (pipe != null) pipe.stop();
     }
 
     @Override
     public void onError(int error) {
+        main.removeCallbacks(watchdog);
         if (!active) return;
+        l.onDebug("خطا " + error + ": " + errorText(error));
         boolean wasAdvanced = usedAdvanced;
         final Lang lg = lang;
+        final boolean wasAuto = auto;
         active = false;
         cleanupPipe();
         if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT) {
@@ -258,29 +371,41 @@ final class SpeechEngine implements RecognitionListener {
                 && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
             advancedBroken = true;
             l.onMessage("حذف نویز پیشرفته با سرویس گفتار این گوشی سازگار نبود؛ حالت استاندارد فعال شد");
-            final boolean wasAuto = auto;
-            main.postDelayed(() -> start(lg, wasAuto), 150);
+            main.postDelayed(() -> startInternal(lg, wasAuto), 150);
+            return;
+        }
+        boolean langProblem = error == 12 || error == 13;   // LANGUAGE_NOT_SUPPORTED / UNAVAILABLE
+        if (wasAuto && !autoExtrasBroken && !gotResult && (langProblem || error == SpeechRecognizer.ERROR_CLIENT
+                || error == SpeechRecognizer.ERROR_SERVER)) {
+            // Some services refuse the "two languages at once" options: retry without them.
+            autoExtrasBroken = true;
+            l.onDebug("گزینه‌های تشخیص دوزبانه پشتیبانی نشد؛ بدون آن‌ها ادامه می‌دهیم");
+            main.postDelayed(() -> startInternal(lg, true), 150);
+            return;
+        }
+        if (langProblem && !gotResult) {
+            nextService();
             return;
         }
         boolean hard = error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_SERVER
-                || error == SpeechRecognizer.ERROR_AUDIO || error == 10 /* TOO_MANY_REQUESTS */
-                || error == 11 /* SERVER_DISCONNECTED */ || error == 12 || error == 13;
+                || error == SpeechRecognizer.ERROR_AUDIO || error == 10 || error == 11;
         if (hard) hardFailures++;
-        if (auto && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+        if (wasAuto && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
             l.onIdle();   // silence in conversation mode: just listen again
             return;
         }
-        l.onIdle();
-        if (hard && (hardFailures >= 2 || error == 12 || error == 13)) {
+        if (hard && hardFailures >= 2) {
             hardFailures = 0;
-            l.onNeedCompat(lg);
+            nextService();
             return;
         }
+        l.onIdle();
         l.onMessage(errorText(error));
     }
 
     @Override
     public void onResults(Bundle results) {
+        main.removeCallbacks(watchdog);
         gotResult = true;
         hardFailures = 0;
         active = false;
@@ -288,6 +413,7 @@ final class SpeechEngine implements RecognitionListener {
         ArrayList<String> r = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
         String t = (r != null && !r.isEmpty()) ? r.get(0) : "";
         if (Build.VERSION.SDK_INT >= 34) lastDetected = results.getString(SpeechRecognizer.DETECTED_LANGUAGE);
+        l.onDebug("نتیجه: " + t + (lastDetected != null ? "  [" + lastDetected + "]" : ""));
         if (t != null && !t.trim().isEmpty()) l.onFinal(lang, t.trim());
         else if (!auto) l.onMessage("صدایی تشخیص داده نشد");
         l.onIdle();
@@ -316,12 +442,12 @@ final class SpeechEngine implements RecognitionListener {
             case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
                 return "صدایی شنیده نشد";
             case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
-                return "اجازهٔ میکروفون لازم است";
+                return "اجازهٔ میکروفون لازم است (برای خود اپ و برنامهٔ Google)";
             case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
                 return "سرویس گفتار مشغول است؛ دوباره امتحان کنید";
-            case 12: // ERROR_LANGUAGE_NOT_SUPPORTED
-            case 13: // ERROR_LANGUAGE_UNAVAILABLE
-                return "زبان " + lang.label + " در سرویس گفتار این گوشی در دسترس نیست؛ برنامهٔ Google را به‌روز کنید";
+            case 12:
+            case 13:
+                return "زبان " + lang.label + " در این سرویس گفتار در دسترس نیست";
             default:
                 return "خطای تشخیص گفتار (" + error + ")؛ دوباره امتحان کنید";
         }

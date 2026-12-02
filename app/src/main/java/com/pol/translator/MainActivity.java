@@ -70,6 +70,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         TextView[] views;
         String bestFor;
         String best;
+        String bestEn;
         boolean bestIsLlm;
         boolean finished;
     }
@@ -95,7 +96,8 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     private LinearLayout msgList;
     private TextView emptyHint, statusText, chipMode, chipNoise;
     private LinearLayout liveBubble;
-    private TextView liveOrig, liveTrans;
+    private TextView liveOrig, liveTrans, liveEn;
+    private TextView faceBottomEn, textOutEn, diagLog;
     private LevelView level;
     private TextView btnFa, btnKo;
 
@@ -289,6 +291,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         setMicUi(l);
         liveOrig.setText("");
         liveTrans.setText("");
+        setEn(liveEn, "");
         liveBubble.setBackground(round(ko ? 0xFF0B1A2B : 0xFF17130B, 18, ko ? 0xFF2F5A8A : 0xFF6B4A12));
         liveBubble.setVisibility(View.VISIBLE);
         level.setColor(ko ? BLUE : AMBER);
@@ -308,10 +311,11 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         final int seq = ++partialSeq;
         tr.translateQuick(text, l, new TranslationEngine.Callback() {
             @Override
-            public void onResult(String r, boolean llm) {
+            public void onResult(String r, String en, boolean llm) {
                 if (seq != partialSeq) return;
                 liveTrans.setText(r);
-                updateFace(l, text, r);
+                setEn(liveEn, en);
+                updateFace(l, text, r, en);
             }
 
             @Override
@@ -333,11 +337,12 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         setStatus("در حال ترجمه…", true);
         tr.translateFinal(text, l, false, new TranslationEngine.Callback() {
             @Override
-            public void onResult(String r, boolean llm) {
+            public void onResult(String r, String en, boolean llm) {
                 v[0].setText(r);
+                setEn(v[3], en);
                 v[1].setText(l.label + (llm ? "  ·  ترجمهٔ دقیق" : "  ·  ترجمهٔ آفلاین"));
                 tr.addHistory(l, text);
-                updateFace(l, text, r);
+                updateFace(l, text, r, en);
                 scrollDown();
                 setStatus("آماده", true);
                 if (prefs.autoSpeak()) speak(r, l.other());
@@ -374,6 +379,32 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     @Override
     public void onMessage(String message) {
         toast(message);
+    }
+
+    @Override
+    public void onDebug(String line) {
+        if (diagLog == null) return;
+        String cur = diagLog.getText().toString();
+        String[] lines = (cur.isEmpty() ? line : cur + "\n" + line).split("\n");
+        StringBuilder b = new StringBuilder();
+        for (int i = Math.max(0, lines.length - 14); i < lines.length; i++) {
+            if (b.length() > 0) b.append('\n');
+            b.append(lines[i]);
+        }
+        diagLog.setText(b.toString());
+    }
+
+    private void runSpeechTest(Lang l) {
+        if (autoMode) stopAuto();
+        diagLog.setText("");
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            onDebug("اجازهٔ میکروفون داده نشده؛ درخواست می‌شود…");
+            pendingLang = l;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            return;
+        }
+        if (tts != null) tts.stop();
+        speech.start(l);
     }
 
     // ------------------------------------------------------------------ auto conversation mode
@@ -461,8 +492,11 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         final int seq = ++partialSeq;
         tr.translateQuick(text, l, new TranslationEngine.Callback() {
             @Override
-            public void onResult(String r, boolean llm) {
-                if (seq == partialSeq) liveTrans.setText(r);
+            public void onResult(String r, String en, boolean llm) {
+                if (seq == partialSeq) {
+                    liveTrans.setText(r);
+                    setEn(liveEn, en);
+                }
             }
 
             @Override
@@ -494,9 +528,12 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         // Quick on-device translation right away…
         tr.translateQuick(snapshot, t.lang, new TranslationEngine.Callback() {
             @Override
-            public void onResult(String r, boolean llm) {
+            public void onResult(String r, String en, boolean llm) {
                 if (t.best == null || !t.bestIsLlm) {
-                    if (snapshot.equals(t.text.toString()) || t.best == null) t.views[0].setText(r);
+                    if (snapshot.equals(t.text.toString()) || t.best == null) {
+                        t.views[0].setText(r);
+                        setEn(t.views[3], en);
+                    }
                 }
             }
 
@@ -507,12 +544,14 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         // …and the accurate translation in the background, so it is ready the moment the turn ends.
         tr.translateFinal(snapshot, t.lang, false, new TranslationEngine.Callback() {
             @Override
-            public void onResult(String r, boolean llm) {
+            public void onResult(String r, String en, boolean llm) {
                 if (!snapshot.equals(t.text.toString())) return;   // the speaker said more meanwhile
                 t.bestFor = snapshot;
                 t.best = r;
+                t.bestEn = en;
                 t.bestIsLlm = llm;
                 t.views[0].setText(r);
+                setEn(t.views[3], en);
                 t.views[1].setText(t.lang.label + (llm ? "  ·  ترجمهٔ دقیق" : "  ·  ترجمهٔ آفلاین"));
             }
 
@@ -539,17 +578,18 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         final String full = t.text.toString();
         tr.addHistory(t.lang, full);
         if (full.equals(t.bestFor) && t.best != null) {
-            deliverTurn(t, t.best, speakIt);
+            deliverTurn(t, t.best, t.bestEn, speakIt);
             return;
         }
         tr.translateFinal(full, t.lang, false, new TranslationEngine.Callback() {
             @Override
-            public void onResult(String r, boolean llm) {
+            public void onResult(String r, String en, boolean llm) {
                 t.bestFor = full;
                 t.best = r;
+                t.bestEn = en;
                 t.bestIsLlm = llm;
                 t.views[1].setText(t.lang.label + (llm ? "  ·  ترجمهٔ دقیق" : "  ·  ترجمهٔ آفلاین"));
-                deliverTurn(t, r, speakIt);
+                deliverTurn(t, r, en, speakIt);
             }
 
             @Override
@@ -559,9 +599,10 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         });
     }
 
-    private void deliverTurn(Turn t, String translation, boolean speakIt) {
+    private void deliverTurn(Turn t, String translation, String en, boolean speakIt) {
         t.views[0].setText(translation);
-        updateFace(t.lang, t.text.toString(), translation);
+        setEn(t.views[3], en);
+        updateFace(t.lang, t.text.toString(), translation, en);
         scrollDown();
         if (speakIt && autoMode && prefs.autoSpeak()) {
             // Stop listening while the translation is read aloud, so the mic doesn't hear it.
@@ -594,6 +635,27 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         faceBtnFa.setAlpha(faA);
         btnKo.setAlpha(koA);
         faceBtnKo.setAlpha(koA);
+    }
+
+    private void updateFace(Lang from, String original, String translation, String en) {
+        updateFace(from, original, translation);
+        if (en != null && faceBottomEn != null) setEn(faceBottomEn, en);
+    }
+
+    /** English line for double-checking (hidden when empty or turned off). */
+    private void setEn(TextView v, String en) {
+        if (v == null) return;
+        boolean show = en != null && !en.trim().isEmpty() && prefs.showEnglish();
+        v.setText(show ? "EN: " + en.trim() : "");
+        v.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    private TextView enView(float sp) {
+        TextView e = text("", sp, 0xFFB8C4D0, false);
+        e.setTypeface(Typeface.DEFAULT, Typeface.ITALIC);
+        e.setTextDirection(View.TEXT_DIRECTION_LTR);
+        e.setVisibility(View.GONE);
+        return e;
     }
 
     private void updateFace(Lang from, String original, String translation) {
@@ -657,6 +719,8 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         liveTrans = text("", 17, TEXT, false);
         liveBubble.addView(liveOrig, lpm(-1, -2, 4));
         liveBubble.addView(liveTrans, lpm(-1, -2, 4));
+        liveEn = enView(13);
+        liveBubble.addView(liveEn, lpm(-1, -2, 4));
         liveBubble.setVisibility(View.GONE);
         s.addView(liveBubble, lpm(-1, -2, 4));
 
@@ -701,10 +765,13 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         final TextView o = text(original, 14, ko ? BLUE_TXT : AMBER_TXT, false);
         final TextView t = text("…", 17, TEXT, false);
         TextView meta = text(from.label, 11, MUTED, false);
+        TextView en = enView(13);
         o.setMaxWidth(dp(290));
         t.setMaxWidth(dp(290));
+        en.setMaxWidth(dp(290));
         b.addView(o);
         b.addView(t, lpm(-2, -2, 4));
+        b.addView(en, lpm(-2, -2, 4));
         b.addView(meta, lpm(-2, -2, 6));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
         p.topMargin = dp(10);
@@ -716,7 +783,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             return true;
         });
         scrollDown();
-        return new TextView[]{t, meta, o};
+        return new TextView[]{t, meta, o, en};
     }
 
     private View buildFace() {
@@ -763,6 +830,9 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         limit(faceBottomMain, 5);
         bottom.addView(faceBottomSub);
         bottom.addView(faceBottomMain, lpm(-1, -2, 6));
+        faceBottomEn = enView(14);
+        limit(faceBottomEn, 3);
+        bottom.addView(faceBottomEn, lpm(-1, -2, 6));
         bottom.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
         faceBtnFa = button("به فارسی صحبت کنید", AMBER, AMBER_DARK, 30);
         faceBtnFa.setOnClickListener(v -> onMic(Lang.FA));
@@ -829,6 +899,9 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         textOutput.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
         outCard.addView(textOutLabel);
         outCard.addView(textOutput, lpm(-1, -2, 6));
+        textOutEn = enView(14);
+        textOutEn.setTextIsSelectable(true);
+        outCard.addView(textOutEn, lpm(-1, -2, 8));
         s.addView(outCard, lpm(-1, -2, 12));
 
         LinearLayout row = hbox();
@@ -845,6 +918,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         clear.setOnClickListener(v -> {
             textInput.setText("");
             textOutput.setText(OUT_HINT);
+            setEn(textOutEn, "");
         });
         TextView[] bs = {accurate, play, cpy, clear};
         for (int i = 0; i < bs.length; i++) {
@@ -873,9 +947,10 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         }
         tr.translateQuick(t, textFrom, new TranslationEngine.Callback() {
             @Override
-            public void onResult(String r, boolean llm) {
+            public void onResult(String r, String en, boolean llm) {
                 if (t.equals(textInput.getText().toString().trim())) {
                     textOutput.setText(r);
+                    setEn(textOutEn, en);
                     textOutLabel.setText(textFrom.other().label + "  ·  آفلاین");
                 }
             }
@@ -897,8 +972,9 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         textOutLabel.setText("در حال ترجمهٔ دقیق…");
         tr.translateFinal(t, textFrom, true, new TranslationEngine.Callback() {
             @Override
-            public void onResult(String r, boolean llm) {
+            public void onResult(String r, String en, boolean llm) {
                 textOutput.setText(r);
+                setEn(textOutEn, en);
                 textOutLabel.setText(textFrom.other().label + (llm ? "  ·  ترجمهٔ دقیق" : "  ·  آفلاین (اتصال برقرار نشد)"));
             }
 
@@ -954,8 +1030,30 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
                 });
         addSwitch(c2, "پخش خودکار ترجمه", "ترجمه با صدای بلند برای طرف مقابل خوانده شود", prefs.autoSpeak(), prefs::setAutoSpeak);
         addSwitch(c2, "کره‌ای مؤدبانه (존댓말)", "مناسب صحبت با غریبه‌ها، اداره، پزشک و محیط کار", prefs.formal(), prefs::setFormal);
-        c2.addView(text("سرویس گفتار: " + speech.serviceName(), 12, MUTED, false), lpm(-1, -2, 12));
+        addSwitch(c2, "نمایش ترجمهٔ انگلیسی (EN)", "کنار همهٔ ترجمه‌ها یک ترجمهٔ انگلیسی هم نشان داده می‌شود تا درستی ترجمه را بررسی کنید",
+                prefs.showEnglish(), prefs::setShowEnglish);
         s.addView(c2, lpm(-1, -2, 14));
+
+        // Speech test / diagnostics
+        LinearLayout cd = card();
+        cd.addView(text("آزمایش تشخیص گفتار", 16, TEXT, true));
+        cd.addView(text("اگر صدا گرفته نمی‌شود، یکی از دکمه‌ها را بزنید و یک جمله بگویید. مراحل اینجا نوشته می‌شود؛ اگر مشکل ماند، از همین بخش عکس بفرستید.\nسرویس‌های گفتار روی گوشی: " + speech.allServices(), 12, MUTED, false), lpm(-1, -2, 6));
+        LinearLayout trow = hbox();
+        TextView tFa = button("آزمایش فارسی", BG, SOFT, 11);
+        TextView tKo = button("한국어 테스트", BG, SOFT, 11);
+        tFa.setBackground(ripple(round(BG, 11, BORDER)));
+        tKo.setBackground(ripple(round(BG, 11, BORDER)));
+        tFa.setOnClickListener(v -> runSpeechTest(Lang.FA));
+        tKo.setOnClickListener(v -> runSpeechTest(Lang.KO));
+        trow.addView(tFa, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        LinearLayout.LayoutParams tk = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        tk.setMarginStart(dp(8));
+        trow.addView(tKo, tk);
+        cd.addView(trow, lpm(-1, -2, 10));
+        diagLog = text("", 12, SOFT, false);
+        diagLog.setTextIsSelectable(true);
+        cd.addView(diagLog, lpm(-1, -2, 10));
+        s.addView(cd, lpm(-1, -2, 14));
 
         // AI translation (Claude or any Anthropic-compatible service such as z.ai GLM)
         LinearLayout c3 = card();
@@ -1007,9 +1105,10 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             apiResult.setText("در حال آزمایش…");
             tr.testKey(new TranslationEngine.Callback() {
                 @Override
-                public void onResult(String r, boolean llm) {
+                public void onResult(String r, String en, boolean llm) {
                     apiResult.setTextColor(GREEN);
-                    apiResult.setText("کلید کار می‌کند ✓\nنمونه: «안녕하세요, 만나서 반갑습니다.» ← " + r);
+                    apiResult.setText("کلید کار می‌کند ✓\nنمونه: «안녕하세요, 만나서 반갑습니다.» ← " + r
+                            + (en == null || en.isEmpty() ? "" : "\nEN: " + en));
                 }
 
                 @Override
