@@ -32,6 +32,7 @@ final class VoiceSegmenter {
         void onSpeechStart();
         void onChunk(byte[] pcm16k);
         void onLongSilence();
+        void onMicError(String message);
     }
 
     static final int RATE = 16000;
@@ -46,6 +47,7 @@ final class VoiceSegmenter {
     private volatile boolean running;
     private volatile boolean paused;
     private volatile boolean resetRequested;
+    private volatile boolean flushRequested;
 
     VoiceSegmenter(int chunkSilenceMs, int turnSilenceMs, Listener l) {
         this.chunkSilenceMs = chunkSilenceMs;
@@ -70,6 +72,11 @@ final class VoiceSegmenter {
         if (p) resetRequested = true;
     }
 
+    /** Send what has been heard so far right now, then report the end of the turn. */
+    void flush() {
+        flushRequested = true;
+    }
+
     boolean isRunning() {
         return running;
     }
@@ -82,8 +89,25 @@ final class VoiceSegmenter {
         AutomaticGainControl agc = null;
         try {
             int min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
-                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, RATE * 2));
+            // The mic may still be held for a moment by another service: try a few times.
+            for (int attempt = 0; attempt < 6 && running; attempt++) {
+                try {
+                    rec = new AudioRecord(attempt < 3 ? MediaRecorder.AudioSource.VOICE_RECOGNITION : MediaRecorder.AudioSource.MIC,
+                            RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, RATE * 2));
+                    if (rec.getState() == AudioRecord.STATE_INITIALIZED) break;
+                } catch (Exception ignored) {
+                }
+                if (rec != null) {
+                    rec.release();
+                    rec = null;
+                }
+                Thread.sleep(400);
+            }
+            if (rec == null) {
+                main.post(() -> l.onMicError("میکروفون در دسترس نیست (برنامهٔ دیگری از آن استفاده می‌کند یا اجازهٔ میکروفون داده نشده)"));
+                running = false;
+                return;
+            }
             int sid = rec.getAudioSessionId();
             if (NoiseSuppressor.isAvailable()) {
                 ns = NoiseSuppressor.create(sid);
@@ -98,6 +122,11 @@ final class VoiceSegmenter {
                 if (agc != null) agc.setEnabled(true);
             }
             rec.startRecording();
+            if (rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                main.post(() -> l.onMicError("ضبط صدا شروع نشد؛ برنامه‌های دیگری که از میکروفون استفاده می‌کنند را ببندید"));
+                running = false;
+                return;
+            }
 
             short[] buf = new short[FRAME];
             byte[] bytes = new byte[FRAME * 2];
@@ -114,7 +143,8 @@ final class VoiceSegmenter {
 
             while (running) {
                 int n = rec.read(buf, 0, FRAME);
-                if (n <= 0) continue;
+                if (n < 0) throw new IllegalStateException("AudioRecord.read " + n);
+                if (n == 0) continue;
                 long now = System.currentTimeMillis();
 
                 if (resetRequested) {
@@ -123,6 +153,20 @@ final class VoiceSegmenter {
                     cur = null;
                     voiceRun = 0;
                     preroll.clear();
+                }
+                if (flushRequested) {
+                    flushRequested = false;
+                    if (inSpeech && cur != null && voicedFrames >= 6) {
+                        final byte[] pcm = cur.toByteArray();
+                        main.post(() -> l.onChunk(pcm));
+                    }
+                    inSpeech = false;
+                    cur = null;
+                    voiceRun = 0;
+                    preroll.clear();
+                    longSilenceSent = true;
+                    main.post(l::onLongSilence);   // posted after the chunk, so it arrives in order
+                    continue;
                 }
                 if (paused) {
                     lastVoice = now;          // the pause doesn't count as silence of the speaker
@@ -193,6 +237,8 @@ final class VoiceSegmenter {
                 }
             }
         } catch (Exception e) {
+            final String m = e.toString();
+            if (running) main.post(() -> l.onMicError("خطای میکروفون: " + m));
             running = false;
         } finally {
             running = false;

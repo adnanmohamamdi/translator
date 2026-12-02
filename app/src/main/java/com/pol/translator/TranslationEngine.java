@@ -92,9 +92,20 @@ public final class TranslationEngine {
                 .addOnFailureListener(e -> cb.onStatus("دانلود مدل کره‌ای→فارسی ناموفق بود؛ اینترنت را بررسی کنید", false));
     }
 
-    /** Fast on-device translation (plus English, in parallel, if turned on). */
+    /**
+     * Fast on-device translation (plus English, in parallel, if turned on).
+     * If the offline models aren't ready (or fail) and an AI key is set, the AI service is used instead.
+     */
     public void translateQuick(String text, Lang from, final Callback cb) {
+        quick(text, from, cb, true);
+    }
+
+    private void quick(final String text, final Lang from, final Callback cb, final boolean allowLlm) {
         if (text == null || text.trim().isEmpty()) return;
+        if (!modelsReady && allowLlm && prefs.hasLlm()) {
+            llmAsync(text, from, cb);
+            return;
+        }
         Translator t = from == Lang.KO ? koToFa : faToKo;
         final boolean withEn = prefs.showEnglish();
         final String[] res = new String[]{null, ""};
@@ -110,9 +121,13 @@ public final class TranslationEngine {
                 })
                 .addOnFailureListener(e -> {
                     failed[0] = true;
+                    if (allowLlm && prefs.hasLlm()) {
+                        llmAsync(text, from, cb);
+                        return;
+                    }
                     cb.onError(modelsReady
                             ? "خطای ترجمهٔ آفلاین: " + e.getMessage()
-                            : "مدل‌های آفلاین هنوز آماده نیستند");
+                            : "مدل‌های آفلاین هنوز آماده نیستند (یا کلید Gemini را در تنظیمات وارد کنید)");
                 });
         if (withEn) {
             (from == Lang.KO ? koToEn : faToEn).translate(text)
@@ -137,7 +152,21 @@ public final class TranslationEngine {
                 final String[] r = callLlm(text, from, key);
                 main.post(() -> cb.onResult(r[0], r[1], true));
             } catch (Exception e) {
-                main.post(() -> translateQuick(text, from, cb));
+                main.post(() -> quick(text, from, cb, false));   // offline fallback, never back to the AI
+            }
+        });
+    }
+
+    /** AI translation without offline fallback (used when the offline models can't help). */
+    private void llmAsync(final String text, final Lang from, final Callback cb) {
+        final String key = prefs.llmKey();
+        io.execute(() -> {
+            try {
+                final String[] r = callLlm(text, from, key);
+                main.post(() -> cb.onResult(r[0], r[1], true));
+            } catch (Exception e) {
+                final String m = netMessage(e);
+                main.post(() -> cb.onError(m));
             }
         });
     }
@@ -278,20 +307,20 @@ public final class TranslationEngine {
      * One request does everything: hears the clip, detects Korean/Persian, transcribes,
      * translates (in the chosen register) and gives English. Clips are processed in order.
      */
-    public void transcribeTranslate(final byte[] pcm, final Lang expected, final AudioCallback cb) {
+    public void transcribeTranslate(final byte[] pcm, final Lang expected, final boolean forced, final AudioCallback cb) {
         final String key = prefs.geminiKey();
         audioIo.execute(() -> {
             try {
-                JSONObject r = geminiAudio(pcm, expected, key);
+                JSONObject r = geminiAudio(pcm, expected, forced, key);
                 String lg = r.optString("lang", "none").toLowerCase();
                 final String text = r.optString("text", "").trim();
                 final String tr = r.optString("translation", "").trim();
                 final String en = r.optString("english", "").trim();
-                if (text.isEmpty() || tr.isEmpty() || !(lg.startsWith("ko") || lg.startsWith("fa"))) {
+                if (text.isEmpty() || tr.isEmpty() || (!forced && !(lg.startsWith("ko") || lg.startsWith("fa")))) {
                     main.post(cb::onNothing);
                     return;
                 }
-                final Lang L = lg.startsWith("ko") ? Lang.KO : Lang.FA;
+                final Lang L = forced ? expected : (lg.startsWith("ko") ? Lang.KO : Lang.FA);
                 main.post(() -> cb.onResult(L, text, tr, en));
             } catch (Exception e) {
                 final String m = netMessage(e);
@@ -300,7 +329,7 @@ public final class TranslationEngine {
         });
     }
 
-    private JSONObject geminiAudio(byte[] pcm, Lang expected, String key) throws Exception {
+    private JSONObject geminiAudio(byte[] pcm, Lang expected, boolean forced, String key) throws Exception {
         String sys = "You are an expert live interpreter between Korean and Persian (Farsi). "
                 + "You receive one short audio clip of a person speaking either Korean or Persian, possibly with background noise "
                 + "or other people talking far away. "
@@ -314,9 +343,11 @@ public final class TranslationEngine {
                 + "\"translation\": translation into the other language, \"english\": English translation}. "
                 + "Use \"none\" with empty strings if there is no clear speech (only noise, music, coughing) "
                 + "or the speech is in another language.";
-        String hint = contextBlock()
-                + "Likely language of this clip: " + expected.english
-                + " (the speakers take turns, but decide from the audio itself).";
+        String hint = contextBlock() + (forced
+                ? "The speaker is speaking " + expected.english + ". Transcribe it as " + expected.english
+                + " and translate it into " + expected.other().english + "."
+                : "Likely language of this clip: " + expected.english
+                + " (the speakers take turns, but decide from the audio itself).");
         JSONArray parts = new JSONArray();
         JSONObject audio = new JSONObject();
         JSONObject inline = new JSONObject();

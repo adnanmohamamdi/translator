@@ -303,6 +303,18 @@ final class SpeechEngine implements RecognitionListener {
         active = false;
     }
 
+    /** Let go of the recognizer (and the microphone); it is created again when needed. */
+    void release() {
+        cancel();
+        if (rec != null) {
+            try {
+                rec.destroy();
+            } catch (Exception ignored) {
+            }
+            rec = null;
+        }
+    }
+
     void destroy() {
         cancel();
         if (rec != null) {

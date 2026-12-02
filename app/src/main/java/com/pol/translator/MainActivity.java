@@ -88,6 +88,8 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     private int pendingChunks;
     private boolean turnEndPending;
     private boolean geminiErrorShown;
+    private Lang forcedLang;               // manual button with Gemini: language is known
+    private boolean pendingIsTest;
     private final Runnable turnEndRun = () -> guard(this::endTurnByPause);
     private final Runnable listenAutoRun = this::listenAuto;
     private Switch compatSwitch;
@@ -211,16 +213,43 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             pendingAuto = false;
             startAuto();
         } else if (ok && pendingLang != null) {
-            speech.start(pendingLang);
+            if (pendingIsTest) speech.start(pendingLang);
+            else onMic(pendingLang);
         } else {
             toast("بدون اجازهٔ میکروفون، ترجمهٔ صوتی ممکن نیست");
         }
         pendingLang = null;
+        pendingIsTest = false;
     }
 
     // ------------------------------------------------------------------ speech flow
 
+    private boolean geminiReady() {
+        return prefs.useGemini() && !prefs.geminiKey().isEmpty();
+    }
+
     private void onMic(Lang l) {
+        if (geminiReady()) {
+            // Same route as the auto mode (works on every phone), but the language is known.
+            if (autoMode && forcedLang == l) {          // second tap: finish now
+                if (segmenter != null && !ttsBusy) {
+                    setStatus("در حال ترجمه…", true);
+                    segmenter.flush();                   // sends the last words, then ends the turn
+                } else {
+                    stopAuto();
+                }
+                return;
+            }
+            if (autoMode) stopAuto();
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                pendingLang = l;
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+                return;
+            }
+            forcedLang = l;
+            startAuto();
+            return;
+        }
         if (autoMode) stopAuto();
         if (prefs.compatVoice()) {
             startCompat(l);
@@ -300,6 +329,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         boolean ko = l == Lang.KO;
         setMicUi(l);
         liveOrig.setText("");
+        liveOrig.setTextColor(ko ? BLUE_TXT : AMBER_TXT);
         liveTrans.setText("");
         setEn(liveEn, "");
         liveBubble.setBackground(round(ko ? 0xFF0B1A2B : 0xFF17130B, 18, ko ? 0xFF2F5A8A : 0xFF6B4A12));
@@ -455,6 +485,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             onDebug("اجازهٔ میکروفون داده نشده؛ درخواست می‌شود…");
             pendingLang = l;
+            pendingIsTest = true;
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
             return;
         }
@@ -469,6 +500,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             stopAuto();
             return;
         }
+        forcedLang = null;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             pendingAuto = true;
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
@@ -479,14 +511,19 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
 
     private void startAuto() {
         if (speech.isActive()) speech.cancel();
+        speech.release();   // free the microphone for continuous recording
         if (tts != null) tts.stop();
         autoMode = true;
         ttsBusy = false;
         turn = null;
-        btnAuto.setText("توقف");
-        btnAuto.setBackground(ripple(round(GREEN, 22)));
-        btnAuto.setTextColor(0xFF052E16);
-        if (prefs.useGemini() && !prefs.geminiKey().isEmpty()) {
+        if (forcedLang == null) {
+            btnAuto.setText("توقف");
+            btnAuto.setBackground(ripple(round(GREEN, 22)));
+            btnAuto.setTextColor(0xFF052E16);
+        } else {
+            setMicUi(forcedLang);
+        }
+        if (geminiReady()) {
             startGeminiAuto();
         } else {
             if (!prefs.hasLlm()) {
@@ -504,8 +541,16 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
         geminiErrorShown = false;
         level.setColor(GREEN);
         faceLevel.setColor(GREEN);
-        setStatus("گفتگوی خودکار (Gemini): گوش می‌دهم… هر دو نفر راحت صحبت کنید", true);
-        segmenter = new VoiceSegmenter(prefs.silenceMs(), prefs.turnPauseMs(), new VoiceSegmenter.Listener() {
+        if (forcedLang == null) {
+            setStatus("گفتگوی خودکار (Gemini): گوش می‌دهم… هر دو نفر راحت صحبت کنید", true);
+        } else {
+            boolean ko = forcedLang == Lang.KO;
+            level.setColor(ko ? BLUE : AMBER);
+            faceLevel.setColor(ko ? BLUE : AMBER);
+            setStatus("در حال شنیدن (" + forcedLang.label + ")… بعد از هر مکث ترجمه می‌شود؛ برای پایان، دوباره بزنید", true);
+        }
+        // Short pauses (≈0.6 s) send a piece for translation right away → near-simultaneous text.
+        segmenter = new VoiceSegmenter(Math.min(prefs.silenceMs(), 650), prefs.turnPauseMs(), new VoiceSegmenter.Listener() {
             @Override
             public void onLevel(float lv) {
                 level.push(lv);
@@ -536,6 +581,15 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
                     maybeEndTurn();
                 });
             }
+
+            @Override
+            public void onMicError(String message) {
+                guard(() -> {
+                    stopAuto();
+                    setStatus(message, false);
+                    toast(message);
+                });
+            }
         });
         segmenter.start();
     }
@@ -543,8 +597,9 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     private void geminiChunk(byte[] pcm) {
         pendingChunks++;
         liveOrig.setText("در حال ترجمه…");
-        Lang expected = turn != null ? turn.lang : (lastTurnLang != null ? lastTurnLang.other() : Lang.FA);
-        tr.transcribeTranslate(pcm, expected, new TranslationEngine.AudioCallback() {
+        Lang expected = forcedLang != null ? forcedLang
+                : (turn != null ? turn.lang : (lastTurnLang != null ? lastTurnLang.other() : Lang.FA));
+        tr.transcribeTranslate(pcm, expected, forcedLang != null, new TranslationEngine.AudioCallback() {
             @Override
             public void onResult(Lang l, String text, String translation, String english) {
                 pendingChunks--;
@@ -604,10 +659,13 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     }
 
     private void maybeEndTurn() {
-        if (autoMode && turnEndPending && pendingChunks == 0 && turn != null) {
+        if (!autoMode || !turnEndPending || pendingChunks != 0) return;
+        if (turn != null) {
             turnEndPending = false;
             finishTurn(true);
         }
+        // A manual (one-language) session ends after its turn, once the translation has been read.
+        if (forcedLang != null && !ttsBusy && turn == null) stopAuto();
     }
 
     private void stopAuto() {
@@ -621,6 +679,10 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             segmenter = null;
         }
         ttsBusy = false;
+        forcedLang = null;
+        pendingChunks = 0;
+        turnEndPending = false;
+        setMicUi(null);
         btnAuto.setText("خودکار");
         btnAuto.setBackground(ripple(round(0xFF13281F, 22, 0xFF1F5135)));
         btnAuto.setTextColor(GREEN);
@@ -799,6 +861,10 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
     private void onTtsDone() {
         if (!ttsBusy) return;
         ttsBusy = false;
+        if (forcedLang != null && autoMode) {
+            stopAuto();
+            return;
+        }
         if (segmenter != null) {
             // A short delay so the end of the spoken translation isn't picked up.
             main.postDelayed(() -> {
@@ -1087,7 +1153,7 @@ public class MainActivity extends Activity implements SpeechEngine.Listener, Tex
             @Override
             public void afterTextChanged(Editable e) {
                 main.removeCallbacks(textRun);
-                main.postDelayed(textRun, 350);
+                main.postDelayed(textRun, tr.modelsReady() ? 350 : 1000);
             }
         });
         inCard.addView(textInput, lp(-1, -2));
