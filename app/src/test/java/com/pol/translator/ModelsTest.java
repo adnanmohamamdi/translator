@@ -13,9 +13,9 @@ public class ModelsTest {
             "gemini-3.5-transcribe", "gemini-3.9-flash-preview");
 
     @Test
-    public void picksTheNewestFlashForText() {
-        assertEquals("gemini-3.9-flash-preview", Models.rank(all, false).get(0));
-        assertEquals("gemini-3.8-flash", Models.rank(all, false).get(1));
+    public void prefersTheNewestStableFlashForText() {
+        assertEquals("gemini-3.8-flash", Models.rank(all, false).get(0));
+        assertEquals("gemini-3.9-flash-preview", Models.rank(all, false).get(1));
     }
 
     @Test
