@@ -23,6 +23,8 @@ final class Engine implements LiveSession.Listener {
         void onTurn(Turns.Turn turn);
         void onRefined(Turns.Turn turn);
         void onLevel(float level);
+        /** Reads text with the phone's own voice; false if that language isn't installed. */
+        boolean speakText(String text, boolean korean);
         void onError(String message);
     }
 
@@ -109,6 +111,11 @@ final class Engine implements LiveSession.Listener {
         main.postDelayed(idleClose, 90000);
     }
 
+    /** Keeps the microphone deaf while the phone's own voice reads a text. */
+    void muteFor(String text) {
+        muteUntil = Math.max(muteUntil, SystemClock.elapsedRealtime() + 900 + 160L * text.length());
+    }
+
     void stopSpeaking() {
         player.stop();
     }
@@ -134,7 +141,7 @@ final class Engine implements LiveSession.Listener {
     }
 
     private void connect() {
-        String config = prefs.geminiKey() + prefs.formal();
+        String config = prefs.geminiKey() + prefs.tone() + "/" + prefs.scenario();
         if (!config.equals(sessionConfig)) disconnect();
         sessionConfig = config;
         for (int ch = 0; ch < 2; ch++) {
@@ -146,14 +153,9 @@ final class Engine implements LiveSession.Listener {
     }
 
     private String instruction(int ch) {
-        boolean formal = prefs.formal();
-        if (ch == Turns.FA) {
-            return "Only Korean and Persian are spoken. Translate Korean speech into natural Persian. " + (formal
-                    ? "Use polite, formal Persian and address the listener as «شما»."
-                    : "Use friendly, colloquial Persian and address the listener as «تو».");
-        }
-        return "Only Korean and Persian are spoken. Translate Persian speech into natural Korean. " + (formal
-                ? "Use polite formal Korean (존댓말)." : "Use friendly casual Korean (반말).");
+        String base = prefs.current().prompt() + "Only Korean and Persian are spoken. ";
+        if (ch == Turns.FA) return base + "Translate Korean speech into natural Persian. " + Scenarios.persianRule(prefs.tone());
+        return base + "Translate Persian speech into natural Korean. " + Scenarios.koreanRule(prefs.tone());
     }
 
     private final Runnable tick = new Runnable() {
@@ -271,23 +273,19 @@ final class Engine implements LiveSession.Listener {
             @Override
             public void onError(String message) {
                 refining--;
-                player.play(t.audio);            // the live voice: close, but may differ slightly
+                if (ui.speakText(t.translation, t.channel == Turns.KO)) muteFor(t.translation);
+                else player.play(t.audio);       // the live voice: close, but may differ slightly
                 ui.onState();
             }
         });
     }
 
     private String register(boolean toKorean) {
-        if (toKorean) return prefs.formal()
-                ? "Use polite, respectful Korean (존댓말, -습니다/-요 endings)."
-                : "Use friendly casual Korean (반말), as between close friends.";
-        return prefs.formal()
-                ? "Use polite, natural Persian, addressing the listener as «شما»."
-                : "Use warm colloquial Persian (محاوره‌ای), addressing the listener as «تو».";
+        return toKorean ? Scenarios.koreanRule(prefs.tone()) : Scenarios.persianRule(prefs.tone());
     }
 
     private String context() {
-        StringBuilder b = new StringBuilder();
+        StringBuilder b = new StringBuilder(prefs.current().prompt()).append('\n');
         if (!prefs.glossary().isEmpty()) {
             b.append("Names and terms to keep exactly (with their spellings): ").append(prefs.glossary()).append("\n");
         }

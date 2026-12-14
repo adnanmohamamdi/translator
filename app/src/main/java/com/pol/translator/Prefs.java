@@ -17,8 +17,14 @@ final class Prefs {
     boolean autoSpeak() { return sp.getBoolean("auto_speak", true); }
     void setAutoSpeak(boolean v) { sp.edit().putBoolean("auto_speak", v).apply(); }
 
-    boolean formal() { return sp.getBoolean("formal", true); }
-    void setFormal(boolean v) { sp.edit().putBoolean("formal", v).apply(); }
+    /** Speech level, Scenarios.TOP / POLITE / FRIENDLY. Default: the highest honorific level. */
+    int tone() { return sp.getInt("tone", Scenarios.TOP); }
+    void setTone(int v) { sp.edit().putInt("tone", v).apply(); }
+
+    int scenario() { return Math.min(sp.getInt("scenario", 0), Scenarios.ALL.length - 1); }
+    void setScenario(int v) { sp.edit().putInt("scenario", v).apply(); }
+
+    Scenarios.Scenario current() { return Scenarios.ALL[scenario()]; }
 
     boolean showEnglish() { return sp.getBoolean("show_english", true); }
     void setShowEnglish(boolean v) { sp.edit().putBoolean("show_english", v).apply(); }
