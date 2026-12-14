@@ -4,7 +4,6 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -18,7 +17,6 @@ import android.speech.tts.UtteranceProgressListener;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -71,13 +69,21 @@ final class Engine implements RecognitionListener {
     private List<ComponentName> services;
     private int service, clientErrors, silences;
     private long cancelledAt;
-    private boolean running, listening, speaking, finishing, switchOk = true;
+    private boolean running, listening, speaking, finishing;
     private int mode;
     private boolean expectPersian = true;
     private Turn turn;                                               // the speaker is still talking
 
     private final Runnable endTurn = this::endTurn;
     private final Runnable relisten = this::listen;
+    private String lastPartial = "";
+    /** The service showed words but never delivered a final result: use what was heard. */
+    private final Runnable stuck = () -> {
+        if (!listening || lastPartial.isEmpty()) return;
+        String t = lastPartial;
+        cancelRecognizer();
+        segment(t, null);
+    };
 
     Engine(Context ctx, Prefs prefs, Claude claude, Listener ui) {
         this.ctx = ctx;
@@ -275,14 +281,8 @@ final class Engine implements RecognitionListener {
         i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.getPackageName());
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
-        if (mode == AUTO && switchOk && Build.VERSION.SDK_INT >= 33) {
-            ArrayList<String> both = new ArrayList<>(Arrays.asList("fa-IR", "ko-KR"));
-            i.putExtra("android.speech.extra.ENABLE_LANGUAGE_DETECTION", true);
-            i.putStringArrayListExtra("android.speech.extra.LANGUAGE_DETECTION_ALLOWED_LANGUAGES", both);
-            i.putExtra("android.speech.extra.ENABLE_LANGUAGE_SWITCH", "balanced");
-            i.putStringArrayListExtra("android.speech.extra.LANGUAGE_SWITCH_ALLOWED_LANGUAGES", both);
-        }
         finishing = false;
+        lastPartial = "";
         try {
             sr.startListening(i);
             listening = true;
@@ -294,6 +294,7 @@ final class Engine implements RecognitionListener {
     }
 
     private void cancelRecognizer() {
+        main.removeCallbacks(stuck);
         if (sr != null && listening) {
             cancelledAt = SystemClock.elapsedRealtime();
             try {
@@ -351,6 +352,9 @@ final class Engine implements RecognitionListener {
         String text = best(b);
         if (text.isEmpty() || !running) return;
         main.removeCallbacks(endTurn);
+        lastPartial = text;
+        main.removeCallbacks(stuck);
+        main.postDelayed(stuck, 4000);
         boolean persian = languageOf(text, b);
         String shown = turn != null && turn.persian == persian ? turn.source + " " + text : text;
         ui.onPartial(persian, shown.trim());
@@ -359,13 +363,21 @@ final class Engine implements RecognitionListener {
     @Override
     public void onResults(Bundle b) {
         listening = false;
+        main.removeCallbacks(stuck);
         clientErrors = 0;
         String text = best(b);
+        if (text.isEmpty()) text = lastPartial;            // some services put the words only in partial results
+        lastPartial = "";
         if (!running && turn == null) return;
         if (text.isEmpty()) {
             silence();
             return;
         }
+        segment(text, b);
+    }
+
+    /** A piece of speech is finished: add it to the speaker's turn and get its translation ready. */
+    private void segment(String text, Bundle b) {
         silences = 0;
         boolean persian = languageOf(text, b);
         if (turn != null && turn.persian != persian) closeTurn(turn);   // the other person answered
@@ -407,7 +419,14 @@ final class Engine implements RecognitionListener {
     @Override
     public void onError(int error) {
         listening = false;
+        main.removeCallbacks(stuck);
         if (SystemClock.elapsedRealtime() - cancelledAt < 600 || !running && turn == null) return;
+        String heard = lastPartial;
+        lastPartial = "";
+        if (!heard.isEmpty() && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+            segment(heard, null);                              // words were heard: don't lose them
+            return;
+        }
         switch (error) {
             case SpeechRecognizer.ERROR_NO_MATCH:
             case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
@@ -424,9 +443,7 @@ final class Engine implements RecognitionListener {
                 return;
             case 12:   // ERROR_LANGUAGE_NOT_SUPPORTED
             case 13:   // ERROR_LANGUAGE_UNAVAILABLE
-                if (mode == AUTO && switchOk) {
-                    switchOk = false;
-                } else if (!nextService()) {
+                if (!nextService()) {
                     fail("زبان " + (expectPersian ? "فارسی" : "کره‌ای") + " روی سرویس گفتار گوشی در دسترس نیست. "
                             + "در برنامهٔ Google › تنظیمات › صدا، این زبان را اضافه کنید.");
                     return;
@@ -436,8 +453,7 @@ final class Engine implements RecognitionListener {
             case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
             case SpeechRecognizer.ERROR_CLIENT:
             default:
-                if (++clientErrors == 2 && switchOk) switchOk = false;
-                else if (clientErrors >= 4) {
+                if (++clientErrors >= 4) {
                     clientErrors = 0;
                     if (!nextService()) recreate();
                 } else {
