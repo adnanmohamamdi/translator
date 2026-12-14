@@ -9,7 +9,7 @@ import java.io.ByteArrayOutputStream;
  */
 final class Turns {
     static final int FA = 0, KO = 1;
-    static final long SETTLE_MS = 700, AUDIO_SETTLE_MS = 500, STUCK_MS = 5000, ORPHAN_MS = 6000;
+    static final long SETTLE_MS = 1000, AUDIO_SETTLE_MS = 800, STUCK_MS = 5000, ORPHAN_MS = 6000;
 
     static final class Turn {
         final int channel;

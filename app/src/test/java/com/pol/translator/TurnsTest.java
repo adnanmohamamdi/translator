@@ -13,8 +13,8 @@ public class TurnsTest {
         Turns t = new Turns();
         t.source(Turns.FA, "안녕하세요", 0);
         t.translation(Turns.FA, "سلام", 0);
-        assertNull(t.poll(800, 500, 900));
-        Turns.Turn done = t.poll(1200, 900, 900);
+        assertNull(t.poll(1200, 500, 900));
+        Turns.Turn done = t.poll(1300, 900, 900);
         assertNotNull(done);
         assertEquals("안녕하세요", done.source);
         assertEquals("سلام", done.translation);
@@ -24,9 +24,9 @@ public class TurnsTest {
     public void waitsWhileTheTranslationIsStillArriving() {
         Turns t = new Turns();
         t.translation(Turns.KO, "안녕", 1000);
-        assertNull(t.poll(1300, 2000, 900));
+        assertNull(t.poll(1700, 2000, 900));
         t.translation(Turns.KO, "하세요", 1400);
-        assertEquals("안녕하세요", t.poll(2200, 2900, 900).translation);
+        assertEquals("안녕하세요", t.poll(2600, 2900, 900).translation);
     }
 
     @Test

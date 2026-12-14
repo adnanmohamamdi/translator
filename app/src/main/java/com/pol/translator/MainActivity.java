@@ -125,8 +125,8 @@ public class MainActivity extends Activity implements Engine.Listener {
         page.addView(btnAuto, new LinearLayout.LayoutParams(-1, dp(58)));
 
         LinearLayout two = row();
-        btnFa = button("فارسی  ←  한국어", FA1, FA2);
-        btnKo = button("한국어  ←  فارسی", KO1, KO2);
+        btnFa = button("🎤 فارسی", FA1, FA2);
+        btnKo = button("🎤 한국어", KO1, KO2);
         btnFa.setOnClickListener(v -> tap(Engine.FROM_FA));
         btnKo.setOnClickListener(v -> tap(Engine.FROM_KO));
         LinearLayout.LayoutParams a = new LinearLayout.LayoutParams(0, dp(72), 1);
@@ -327,8 +327,8 @@ public class MainActivity extends Activity implements Engine.Listener {
         boolean on = engine.running();
         int m = engine.mode();
         btnAuto.setText(on && m == Engine.AUTO ? "توقف" : "گفتگوی خودکار");
-        btnFa.setText(on && m == Engine.FROM_FA ? "■ تمام شد" : "فارسی  ←  한국어");
-        btnKo.setText(on && m == Engine.FROM_KO ? "■ 끝" : "한국어  ←  فارسی");
+        btnFa.setText(on && m == Engine.FROM_FA ? "■ تمام شد" : "🎤 فارسی");
+        btnKo.setText(on && m == Engine.FROM_KO ? "■ 끝" : "🎤 한국어");
         String s;
         if (engine.speaking()) s = "🔊 پخش ترجمه…";
         else if (!on) s = "آماده";

@@ -66,6 +66,7 @@ final class Engine implements LiveSession.Listener {
         heard = false;
         running = true;
         startedAt = lastVoice = SystemClock.elapsedRealtime();
+        main.removeCallbacks(idleClose);
         muteUntil = 0;
         connect();
         mic = new Mic();
@@ -89,7 +90,15 @@ final class Engine implements LiveSession.Listener {
         main.removeCallbacks(tick);
         stopMic();
         turns.clear();
+        closeWhenIdle();
         ui.onState();
+    }
+
+    private final Runnable idleClose = this::disconnect;
+
+    private void closeWhenIdle() {
+        main.removeCallbacks(idleClose);
+        main.postDelayed(idleClose, 90000);
     }
 
     void stopSpeaking() {
@@ -131,11 +140,11 @@ final class Engine implements LiveSession.Listener {
     private String instruction(int ch) {
         boolean formal = prefs.formal();
         if (ch == Turns.FA) {
-            return "The speaker is expected to speak Korean. Translate into natural Persian. " + (formal
+            return "Only Korean and Persian are spoken. Translate Korean speech into natural Persian. " + (formal
                     ? "Use polite, formal Persian and address the listener as «شما»."
                     : "Use friendly, colloquial Persian and address the listener as «تو».");
         }
-        return "The speaker is expected to speak Persian (Farsi). Translate into natural Korean. " + (formal
+        return "Only Korean and Persian are spoken. Translate Persian speech into natural Korean. " + (formal
                 ? "Use polite formal Korean (존댓말)." : "Use friendly casual Korean (반말).");
     }
 
@@ -145,8 +154,7 @@ final class Engine implements LiveSession.Listener {
             if (!running) return;
             long now = SystemClock.elapsedRealtime();
             if (!player.busy()) {
-                long silent = draining ? Long.MAX_VALUE / 2 : now - lastVoice;
-                Turns.Turn t = turns.poll(now, silent, prefs.pauseMs());
+                Turns.Turn t = turns.poll(now, now - lastVoice, prefs.pauseMs());
                 if (t != null) deliver(t);
             }
             if (running && mode != AUTO && !turns.pending()) {
@@ -168,6 +176,7 @@ final class Engine implements LiveSession.Listener {
             running = false;
             draining = false;
             stopMic();
+            closeWhenIdle();
         }
         if (prefs.autoSpeak()) player.play(t.audio);
         ui.onState();
