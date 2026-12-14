@@ -33,7 +33,6 @@ jobs:
 
       # Also keep the latest APK on a separate "apk" branch, so it can be downloaded directly.
       - name: Publish APK to the apk branch
-        if: github.ref == 'refs/heads/main'
         run: |
           mkdir out
           cp app/build/outputs/apk/release/*.apk out/Pol-Translator.apk
@@ -41,7 +40,8 @@ jobs:
           git init -q
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git checkout -q -b apk
+          B=apk; [ "${GITHUB_REF}" = refs/heads/main ] || B=apk-beta
+          git checkout -q -b $B
           git add Pol-Translator.apk
           git commit -q -m "APK from ${GITHUB_SHA}"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" apk
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" $B
