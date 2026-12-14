@@ -1,441 +1,536 @@
 package com.pol.translator;
 
-import android.annotation.SuppressLint;
-import android.media.AudioFormat;
-import android.media.AudioRecord;
-import android.media.MediaRecorder;
-import android.media.audiofx.AcousticEchoCanceler;
-import android.media.audiofx.AutomaticGainControl;
-import android.media.audiofx.NoiseSuppressor;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ResolveInfo;
+import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.speech.RecognitionListener;
+import android.speech.RecognitionService;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 
-/** Microphone, the two live sessions, end-of-turn detection and playback. Main thread API. */
-final class Engine implements LiveSession.Listener {
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
 
-    /** Which way to listen. AUTO hears both people; the others are one sentence at a time. */
+/**
+ * Turn-taking interpreter: the phone's speech service hears one person, Claude translates,
+ * the phone's voice reads the translation, then the other person is heard. Main thread only.
+ */
+final class Engine implements RecognitionListener {
+
     static final int AUTO = 0, FROM_FA = 1, FROM_KO = 2;
+
+    static final class Turn {
+        final boolean persian;            // who spoke
+        String source = "", translation = "", english = "";
+        String requestedFor = "", translatedFor = "";
+        boolean failed;
+        Object view;
+
+        Turn(boolean persian) {
+            this.persian = persian;
+        }
+
+        boolean ready() {
+            return translatedFor.equals(source) || (failed && requestedFor.equals(source));
+        }
+    }
 
     interface Listener {
         void onState();
-        void onLive(int ch, String source, String translation);
-        void onTurn(Turns.Turn turn);
-        void onRefined(Turns.Turn turn);
+        void onPartial(boolean persian, String text);
+        void onTurn(Turn t);
+        void onUpdate(Turn t);
         void onLevel(float level);
-        /** Reads text with the phone's own voice; false if that language isn't installed. */
-        boolean speakText(String text, boolean korean);
         void onError(String message);
     }
 
+    private static final Locale FA = new Locale("fa", "IR");
+
+    private final Context ctx;
     private final Prefs prefs;
+    private final Claude claude;
     private final Listener ui;
-    private final TextAi ai;
-    private final java.io.ByteArrayOutputStream micAudio = new java.io.ByteArrayOutputStream();   // mic audio of this turn
-    private final java.util.ArrayDeque<String> history = new java.util.ArrayDeque<>();
-    private int refining;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Turns turns = new Turns();
-    private final Player player;
-    private final LiveSession[] sessions = new LiveSession[2];
-    private String sessionConfig = "";
+    private final ArrayDeque<String> history = new ArrayDeque<>();
+    private final ArrayDeque<Turn> queue = new ArrayDeque<>();      // finished, not yet read aloud
+    private final TextToSpeech tts;
+    private boolean ttsReady, faVoiceNoted;
 
-    private Mic mic;
-    private volatile int mode = AUTO;
-    private volatile boolean draining;       // sentence mode: finished speaking, waiting for the result
-    private volatile long muteUntil;         // don't hear our own playback
-    private volatile long lastVoice;
-    private boolean running, heard, connected;
-    private long startedAt, drainAt;
+    private SpeechRecognizer sr;
+    private List<ComponentName> services;
+    private int service, clientErrors, silences;
+    private long cancelledAt;
+    private boolean running, listening, speaking, finishing, switchOk = true;
+    private int mode;
+    private boolean expectPersian = true;
+    private Turn turn;                                               // the speaker is still talking
 
-    Engine(Prefs prefs, TextAi ai, Listener ui) {
+    private final Runnable endTurn = this::endTurn;
+    private final Runnable relisten = this::listen;
+
+    Engine(Context ctx, Prefs prefs, Claude claude, Listener ui) {
+        this.ctx = ctx;
         this.prefs = prefs;
-        this.ai = ai;
+        this.claude = claude;
         this.ui = ui;
-        this.player = new Player(() -> {
-            muteUntil = SystemClock.elapsedRealtime() + 350;
-            lastVoice = SystemClock.elapsedRealtime();
-            ui.onState();
+        tts = new TextToSpeech(ctx, st -> {
+            ttsReady = st == TextToSpeech.SUCCESS;
+        });
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override
+            public void onStart(String id) { }
+
+            @Override
+            public void onDone(String id) {
+                main.post(Engine.this::spoken);
+            }
+
+            @Override
+            public void onError(String id) {
+                main.post(Engine.this::spoken);
+            }
         });
     }
 
     boolean running() { return running; }
     int mode() { return mode; }
-    boolean draining() { return draining; }
-    boolean speaking() { return player.busy(); }
-    boolean refining() { return refining > 0; }
-    boolean connecting() { return running && !connected; }
+    boolean listening() { return listening; }
+    boolean speaking() { return speaking; }
+    boolean translating() { return !queue.isEmpty(); }
+    boolean expectPersian() { return expectPersian; }
 
-    void start(int newMode) {
-        stopMic();
-        player.stop();
-        turns.clear();
-        takeHeard();
-        mode = newMode;
-        draining = false;
-        heard = false;
+    // ---------------------------------------------------------------- control
+
+    void start(int m) {
+        main.removeCallbacks(relisten);
+        cancelRecognizer();
+        if (turn != null) closeTurn(turn);
+        stopSpeaking();
+        mode = m;
         running = true;
-        startedAt = lastVoice = SystemClock.elapsedRealtime();
-        main.removeCallbacks(idleClose);
-        muteUntil = 0;
-        connect();
-        mic = new Mic();
-        mic.start();
-        main.removeCallbacks(tick);
-        main.post(tick);
+        silences = 0;
+        if (m == FROM_FA) expectPersian = true;
+        else if (m == FROM_KO) expectPersian = false;
+        if (queue.isEmpty()) listen();
         ui.onState();
     }
 
-    /** Sentence mode: the speaker tapped "done". */
+    /** Sentence mode, second tap: the speaker is done. */
     void finishSentence() {
-        if (!running || mode == AUTO) return;
-        draining = true;
-        drainAt = SystemClock.elapsedRealtime();
+        if (listening) {
+            finishing = true;
+            try {
+                sr.stopListening();               // the last words arrive in onResults
+            } catch (Exception e) {
+                endTurn();
+            }
+        } else if (turn != null) {
+            endTurn();
+        }
         ui.onState();
     }
 
     void stop() {
         running = false;
-        draining = false;
-        main.removeCallbacks(tick);
-        stopMic();
-        turns.clear();
-        closeWhenIdle();
+        main.removeCallbacks(relisten);
+        main.removeCallbacks(endTurn);
+        cancelRecognizer();
+        if (turn != null) closeTurn(turn);
         ui.onState();
     }
 
-    private final Runnable idleClose = this::disconnect;
-
-    private void closeWhenIdle() {
-        main.removeCallbacks(idleClose);
-        main.postDelayed(idleClose, 90000);
-    }
-
-    /** Keeps the microphone deaf while the phone's own voice reads a text. */
-    void muteFor(String text) {
-        muteUntil = Math.max(muteUntil, SystemClock.elapsedRealtime() + 900 + 160L * text.length());
+    /** In auto mode: the other person is about to speak. */
+    void flipExpected() {
+        expectPersian = !expectPersian;
+        if (running && listening && turn == null) {
+            cancelRecognizer();
+            listen();
+        }
+        ui.onState();
     }
 
     void stopSpeaking() {
-        player.stop();
+        if (speaking) tts.stop();
+        speaking = false;
     }
 
-    void replay(byte[] audio) {
-        player.play(audio);
+    /** Reads a text aloud (phrases, replay). False if the phone has no voice for that language. */
+    boolean say(String text, boolean korean) {
+        if (!voice(korean)) return false;
+        cancelRecognizer();
+        speaking = true;
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pol" + SystemClock.elapsedRealtime());
         ui.onState();
+        return true;
     }
 
-    /** Also used after the key or tone changed, and when leaving the app. */
-    void disconnect() {
-        for (int i = 0; i < 2; i++) {
-            if (sessions[i] != null) sessions[i].close();
-            sessions[i] = null;
-        }
-        connected = false;
+    boolean voice(boolean korean) {
+        if (!ttsReady) return false;
+        Locale l = korean ? Locale.KOREA : FA;
+        if (tts.isLanguageAvailable(l) < TextToSpeech.LANG_AVAILABLE) return false;
+        tts.setLanguage(l);
+        return true;
     }
 
     void release() {
         stop();
-        disconnect();
-        player.release();
+        if (sr != null) sr.destroy();
+        sr = null;
+        tts.shutdown();
     }
 
-    private void connect() {
-        String config = prefs.geminiKey() + prefs.tone() + "/" + prefs.scenario();
-        if (!config.equals(sessionConfig)) disconnect();
-        sessionConfig = config;
-        for (int ch = 0; ch < 2; ch++) {
-            if (sessions[ch] != null && !sessions[ch].dead()) continue;
-            if (sessions[ch] != null) sessions[ch].close();
-            connected = false;
-            sessions[ch] = new LiveSession(ch, prefs.geminiKey(), instruction(ch), this);
+    /** One line per part, for the settings check. */
+    String report() {
+        StringBuilder b = new StringBuilder();
+        loadServices();
+        b.append("سرویس‌های گفتار گوشی: ");
+        if (services.isEmpty()) b.append(SpeechRecognizer.isRecognitionAvailable(ctx) ? "پیش‌فرض" : "✗ هیچ");
+        for (int i = 0; i < services.size(); i++) b.append(i == 0 ? "" : "، ").append(services.get(i).getPackageName());
+        b.append("\nصدای کره‌ای گوشی: ").append(voice(true) ? "✓" : "✗ نصب نیست");
+        b.append("\nصدای فارسی گوشی: ").append(voice(false) ? "✓" : "✗ نصب نیست (ترجمهٔ فارسی فقط نوشته می‌شود)");
+        return b.toString();
+    }
+
+    // ---------------------------------------------------------------- listening
+
+    private void loadServices() {
+        if (services != null) return;
+        services = new ArrayList<>();
+        List<ResolveInfo> found = ctx.getPackageManager()
+                .queryIntentServices(new Intent(RecognitionService.SERVICE_INTERFACE), 0);
+        for (ResolveInfo r : found) {
+            if (r.serviceInfo == null) continue;
+            ComponentName c = new ComponentName(r.serviceInfo.packageName, r.serviceInfo.name);
+            String p = c.getPackageName();
+            int rank = p.equals("com.google.android.googlequicksearchbox") ? 0 : p.contains("google") ? 1 : 2;
+            int at = 0;
+            while (at < services.size() && rankOf(services.get(at)) <= rank) at++;
+            services.add(at, c);
         }
     }
 
-    private String instruction(int ch) {
-        String base = prefs.current().prompt() + "Only Korean and Persian are spoken. ";
-        if (ch == Turns.FA) return base + "Translate Korean speech into natural Persian. " + Scenarios.persianRule(prefs.tone());
-        return base + "Translate Persian speech into natural Korean. " + Scenarios.koreanRule(prefs.tone());
+    private static int rankOf(ComponentName c) {
+        String p = c.getPackageName();
+        return p.equals("com.google.android.googlequicksearchbox") ? 0 : p.contains("google") ? 1 : 2;
     }
 
-    private final Runnable tick = new Runnable() {
-        @Override
-        public void run() {
-            if (!running) return;
-            long now = SystemClock.elapsedRealtime();
-            if (!player.busy()) {
-                Turns.Turn t = turns.poll(now, now - lastVoice, prefs.pauseMs());
-                if (t != null) deliver(t);
+    private boolean ensureRecognizer() {
+        if (sr != null) return true;
+        loadServices();
+        try {
+            if (!services.isEmpty()) sr = SpeechRecognizer.createSpeechRecognizer(ctx, services.get(service % services.size()));
+            else if (SpeechRecognizer.isRecognitionAvailable(ctx)) sr = SpeechRecognizer.createSpeechRecognizer(ctx);
+        } catch (Exception e) {
+            sr = null;
+        }
+        if (sr != null) sr.setRecognitionListener(this);
+        return sr != null;
+    }
+
+    private void recreate() {
+        if (sr != null) {
+            try {
+                sr.destroy();
+            } catch (Exception ignored) {
             }
-            if (running && mode != AUTO && !turns.pending()) {
-                if (draining && now - drainAt > Turns.ORPHAN_MS) {
-                    stop();
-                    ui.onError("چیزی شنیده نشد؛ دوباره امتحان کنید. / 다시 말씀해 주세요.");
-                    return;
-                }
-                if (!draining && heard && now - lastVoice > prefs.pauseMs() + 300) finishSentence();
-                else if (!draining && !heard && now - startedAt > 12000) stop();
-            }
-            if (running) main.postDelayed(this, 120);
         }
-    };
+        sr = null;
+        listening = false;
+    }
 
-    private void deliver(Turns.Turn t) {
-        byte[] mic = takeHeard();
-        t.refining = prefs.accurate() && mic.length >= 6400;
-        ui.onTurn(t);
-        if (mode != AUTO) {
-            running = false;
-            draining = false;
-            stopMic();
-            closeWhenIdle();
-        }
-        if (!t.refining) {
-            remember(t);
-            if (prefs.autoSpeak()) player.play(t.audio);
-            ui.onState();
+    private boolean nextService() {
+        if (services == null || service + 1 >= services.size()) return false;
+        service++;
+        recreate();
+        return true;
+    }
+
+    private void listen() {
+        main.removeCallbacks(relisten);
+        if (!running || speaking || listening || !queue.isEmpty() && turn == null) return;
+        if (!ensureRecognizer()) {
+            fail("سرویس تشخیص گفتار روی گوشی پیدا نشد. برنامهٔ Google را از Play Store نصب یا به‌روز کنید.");
             return;
         }
-        refining++;
-        boolean persian = t.channel == Turns.KO;
-        String from = persian ? "Persian (Farsi)" : "Korean", to = persian ? "Korean" : "Persian (Farsi)";
-        ai.refine(prefs.geminiKey(), Pcm.wav(mic, 16000), from, to, register(persian), t.source, t.translation,
-                context(), new TextAi.Refined() {
+        boolean persian = turn != null ? turn.persian : expectPersian;
+        String tag = persian ? "fa-IR" : "ko-KR";
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, tag);
+        i.putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false);
+        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.getPackageName());
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+        if (mode == AUTO && switchOk && Build.VERSION.SDK_INT >= 33) {
+            ArrayList<String> both = new ArrayList<>(Arrays.asList("fa-IR", "ko-KR"));
+            i.putExtra("android.speech.extra.ENABLE_LANGUAGE_DETECTION", true);
+            i.putStringArrayListExtra("android.speech.extra.LANGUAGE_DETECTION_ALLOWED_LANGUAGES", both);
+            i.putExtra("android.speech.extra.ENABLE_LANGUAGE_SWITCH", "balanced");
+            i.putStringArrayListExtra("android.speech.extra.LANGUAGE_SWITCH_ALLOWED_LANGUAGES", both);
+        }
+        finishing = false;
+        try {
+            sr.startListening(i);
+            listening = true;
+        } catch (Exception e) {
+            recreate();
+            main.postDelayed(relisten, 400);
+        }
+        ui.onState();
+    }
+
+    private void cancelRecognizer() {
+        if (sr != null && listening) {
+            cancelledAt = SystemClock.elapsedRealtime();
+            try {
+                sr.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        listening = false;
+    }
+
+    private void fail(String message) {
+        stop();
+        ui.onError(message);
+    }
+
+    @Override
+    public void onReadyForSpeech(Bundle params) { }
+
+    @Override
+    public void onBeginningOfSpeech() {
+        main.removeCallbacks(endTurn);          // they are still talking
+    }
+
+    @Override
+    public void onRmsChanged(float db) {
+        ui.onLevel(Math.max(0f, Math.min(1f, (db + 2f) / 12f)));
+    }
+
+    @Override
+    public void onBufferReceived(byte[] buffer) { }
+
+    @Override
+    public void onEndOfSpeech() { }
+
+    @Override
+    public void onEvent(int eventType, Bundle params) { }
+
+    private static String best(Bundle b) {
+        if (b == null) return "";
+        ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        return r == null || r.isEmpty() || r.get(0) == null ? "" : r.get(0).trim();
+    }
+
+    private boolean languageOf(String text, Bundle b) {
+        Boolean p = Script.isPersian(text);
+        if (p != null) return p;
+        String d = b == null ? null : b.getString("detected_language");
+        if (d != null && d.startsWith("ko")) return false;
+        if (d != null && d.startsWith("fa")) return true;
+        return turn != null ? turn.persian : expectPersian;
+    }
+
+    @Override
+    public void onPartialResults(Bundle b) {
+        String text = best(b);
+        if (text.isEmpty() || !running) return;
+        main.removeCallbacks(endTurn);
+        boolean persian = languageOf(text, b);
+        String shown = turn != null && turn.persian == persian ? turn.source + " " + text : text;
+        ui.onPartial(persian, shown.trim());
+    }
+
+    @Override
+    public void onResults(Bundle b) {
+        listening = false;
+        clientErrors = 0;
+        String text = best(b);
+        if (!running && turn == null) return;
+        if (text.isEmpty()) {
+            silence();
+            return;
+        }
+        silences = 0;
+        boolean persian = languageOf(text, b);
+        if (turn != null && turn.persian != persian) closeTurn(turn);   // the other person answered
+        if (turn == null) {
+            turn = new Turn(persian);
+            turn.source = text;
+            ui.onTurn(turn);
+        } else {
+            turn.source = turn.source + " " + text;
+            ui.onUpdate(turn);
+        }
+        translate(turn);                                                  // ready early if nothing follows
+        if (finishing || !running) {
+            closeTurn(turn);
+            return;
+        }
+        main.removeCallbacks(endTurn);
+        main.postDelayed(endTurn, prefs.pauseMs());
+        listen();                                                         // in case they go on talking
+    }
+
+    private void silence() {
+        if (finishing && turn != null) {
+            closeTurn(turn);
+            return;
+        }
+        if (turn != null) {                    // end-of-turn timer is pending; keep listening until it fires
+            main.postDelayed(relisten, 50);
+            return;
+        }
+        if (mode != AUTO && ++silences >= 2) {
+            stop();
+            ui.onError("صدایی شنیده نشد؛ دوباره دکمه را بزنید.");
+            return;
+        }
+        main.postDelayed(relisten, 100);
+    }
+
+    @Override
+    public void onError(int error) {
+        listening = false;
+        if (SystemClock.elapsedRealtime() - cancelledAt < 600 || !running && turn == null) return;
+        switch (error) {
+            case SpeechRecognizer.ERROR_NO_MATCH:
+            case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
+                silence();
+                return;
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
+                fail("اجازهٔ میکروفون داده نشده است.");
+                return;
+            case SpeechRecognizer.ERROR_NETWORK:
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
+            case SpeechRecognizer.ERROR_SERVER:
+                ui.onError("تشخیص گفتار به اینترنت وصل نشد؛ دوباره تلاش می‌شود…");
+                main.postDelayed(relisten, 1500);
+                return;
+            case 12:   // ERROR_LANGUAGE_NOT_SUPPORTED
+            case 13:   // ERROR_LANGUAGE_UNAVAILABLE
+                if (mode == AUTO && switchOk) {
+                    switchOk = false;
+                } else if (!nextService()) {
+                    fail("زبان " + (expectPersian ? "فارسی" : "کره‌ای") + " روی سرویس گفتار گوشی در دسترس نیست. "
+                            + "در برنامهٔ Google › تنظیمات › صدا، این زبان را اضافه کنید.");
+                    return;
+                }
+                main.postDelayed(relisten, 200);
+                return;
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
+            case SpeechRecognizer.ERROR_CLIENT:
+            default:
+                if (++clientErrors == 2 && switchOk) switchOk = false;
+                else if (clientErrors >= 4) {
+                    clientErrors = 0;
+                    if (!nextService()) recreate();
+                } else {
+                    recreate();
+                }
+                main.postDelayed(relisten, 400);
+        }
+    }
+
+    // ---------------------------------------------------------------- turns
+
+    private void endTurn() {
+        if (turn == null) return;
+        cancelRecognizer();
+        closeTurn(turn);
+    }
+
+    private void closeTurn(Turn t) {
+        main.removeCallbacks(endTurn);
+        if (t == turn) turn = null;
+        expectPersian = mode == AUTO ? !t.persian : expectPersian;
+        if (mode != AUTO) running = false;               // sentence mode: one sentence per tap
+        translate(t);
+        queue.add(t);
+        pump();
+        ui.onState();
+    }
+
+    private void translate(Turn t) {
+        final String text = t.source;
+        if (text.isEmpty() || text.equals(t.requestedFor)) return;
+        t.requestedFor = text;
+        String key = prefs.claudeKey();
+        if (key.isEmpty()) {
+            t.failed = true;
+            t.translation = "کلید Claude در تنظیمات وارد نشده است";
+            ui.onUpdate(t);
+            return;
+        }
+        claude.translate(key, prefs.accurate(),
+                Prompts.system(t.persian, prefs.tone(), prefs.current(), prefs.glossary()),
+                Prompts.user(history, text, t.persian), new Claude.Callback() {
                     @Override
-                    public void onResult(String source, String translation, String english) {
-                        if (!source.isEmpty()) t.source = source;
+                    public void onResult(String translation, String english) {
+                        if (!text.equals(t.source)) return;          // they said more meanwhile
                         t.translation = translation;
                         t.english = english;
-                        withClaude(t, from, to, persian, true);
+                        t.translatedFor = text;
+                        t.failed = false;
+                        ui.onUpdate(t);
+                        pump();
                     }
 
                     @Override
                     public void onError(String message) {
-                        withClaude(t, from, to, persian, false);
+                        if (!text.equals(t.source)) return;
+                        t.failed = true;
+                        ui.onUpdate(t);
+                        ui.onError(message);
+                        pump();
                     }
                 });
-        ui.onState();
     }
 
-    /** With the user's own Claude key, Claude writes the final translation; without it, Gemini's stays. */
-    private void withClaude(Turns.Turn t, String from, String to, boolean toKorean, boolean refined) {
-        String key = prefs.claudeKey();
-        if (key.isEmpty() || t.source.isEmpty()) {
-            finish(t, refined);
-            return;
-        }
-        String sys = "You are an expert professional interpreter between Korean and Persian (Farsi) in live "
-                + "conversations in Korea. Translate the speaker's " + from + " utterance into " + to + " so the listener "
-                + "understands exactly what was meant: faithful to meaning and intent, natural as a native speaker would "
-                + "say it, never word-for-word. Keep names, numbers, dates, prices and units exactly; add or omit nothing. "
-                + "The utterance comes from speech recognition and may contain small errors: infer the intended meaning "
-                + "from context. " + register(toKorean) + " Also give an English translation. "
-                + "Respond only with JSON: {\"translation\": \"...\", \"english\": \"...\"}.";
-        ai.claude(key, sys, context() + "Utterance (" + from + "): " + t.source, new TextAi.Callback() {
-            @Override
-            public void onResult(String r) {
-                String[] j = TextAi.translationJson(r);
-                if (j != null) {
-                    t.translation = j[0];
-                    if (!j[1].isEmpty()) t.english = j[1];
-                }
-                finish(t, refined || j != null);
-            }
-
-            @Override
-            public void onError(String message) {
-                finish(t, refined);
-            }
-        });
-    }
-
-    /** The accurate result is in (or failed): show it, then read it aloud. */
-    private void finish(Turns.Turn t, boolean refined) {
-        t.refining = false;
-        t.refined = refined;
-        remember(t);
-        ui.onRefined(t);
-        if (!prefs.autoSpeak() || !refined) {
-            refining--;
-            if (prefs.autoSpeak()) player.play(t.audio);
+    /** Reads finished turns aloud in order; listens again when all are done. */
+    private void pump() {
+        if (speaking) return;
+        Turn h = queue.peek();
+        if (h == null) {
             ui.onState();
+            if (running && turn == null) listen();
             return;
         }
-        ai.speak(prefs.geminiKey(), t.translation, new TextAi.Speech() {
-            @Override
-            public void onResult(byte[] pcm) {
-                refining--;
-                t.spoken = pcm;
-                player.play(pcm);
-                ui.onState();
+        if (!h.ready()) return;                          // its translation is on the way
+        queue.poll();
+        if (!h.translation.isEmpty() && !h.failed) {
+            history.add((h.persian ? "Persian speaker: " : "Korean speaker: ") + h.source + "  →  " + h.translation);
+            while (history.size() > 8) history.removeFirst();
+        }
+        if (prefs.autoSpeak() && !h.failed && !h.translation.isEmpty()) {
+            if (say(h.translation, h.persian)) return;  // continues in spoken()
+            if (!h.persian && !faVoiceNoted) {
+                faVoiceNoted = true;
+                ui.onError("صدای فارسی روی این گوشی نصب نیست؛ ترجمهٔ فارسی فقط نوشته می‌شود.");
             }
-
-            @Override
-            public void onError(String message) {
-                refining--;
-                if (ui.speakText(t.translation, t.channel == Turns.KO)) muteFor(t.translation);
-                else player.play(t.audio);       // the live voice: close, but may differ slightly
-                ui.onState();
-            }
-        });
-    }
-
-    private String register(boolean toKorean) {
-        return toKorean ? Scenarios.koreanRule(prefs.tone()) : Scenarios.persianRule(prefs.tone());
-    }
-
-    private String context() {
-        StringBuilder b = new StringBuilder(prefs.current().prompt()).append('\n');
-        if (!prefs.glossary().isEmpty()) {
-            b.append("Names and terms to keep exactly (with their spellings): ").append(prefs.glossary()).append("\n");
         }
-        if (!history.isEmpty()) {
-            b.append("Conversation so far (context only, do not translate):\n");
-            for (String h : history) b.append(h).append('\n');
-        }
-        return b.toString();
+        pump();
     }
 
-    private void remember(Turns.Turn t) {
-        history.add((t.channel == Turns.KO ? "Persian speaker: " : "Korean speaker: ") + t.source + "  →  " + t.translation);
-        while (history.size() > 8) history.removeFirst();
-    }
-
-    /** Microphone audio since the last turn, without the silence around it (max 50 s). */
-    private byte[] takeHeard() {
-        byte[] all;
-        synchronized (micAudio) {
-            all = micAudio.toByteArray();
-            micAudio.reset();
-        }
-        return Pcm.trim(all, 3200, 4, 50 * 32000);
-    }
-
-    private void stopMic() {
-        if (mic != null) mic.quit();
-        mic = null;
-    }
-
-    // ---- session events
-
-    private boolean wanted(int ch) {
-        return running && (mode == AUTO || (mode == FROM_FA ? ch == Turns.KO : ch == Turns.FA));
-    }
-
-    @Override
-    public void onSource(int ch, String text) {
-        if (!wanted(ch)) return;
-        turns.source(ch, text, SystemClock.elapsedRealtime());
-        ui.onLive(ch, turns.liveSource(ch), turns.liveTranslation(ch));
-    }
-
-    @Override
-    public void onTranslation(int ch, String text) {
-        if (!wanted(ch)) return;
-        turns.translation(ch, text, SystemClock.elapsedRealtime());
-        ui.onLive(ch, turns.liveSource(ch), turns.liveTranslation(ch));
-    }
-
-    @Override
-    public void onAudio(int ch, byte[] pcm) {
-        if (wanted(ch)) turns.audio(ch, pcm, Player.anyVoice(pcm), SystemClock.elapsedRealtime());
-    }
-
-    @Override
-    public void onReady(int ch) {
-        connected = true;
+    private void spoken() {
+        if (!speaking) return;
+        speaking = false;
         ui.onState();
-    }
-
-    @Override
-    public void onFatal(String message) {
-        stop();
-        disconnect();
-        ui.onError(message);
-    }
-
-    // ---- microphone
-
-    private final class Mic extends Thread {
-        private volatile boolean on = true;
-        private final LiveSession fa = sessions[Turns.FA], ko = sessions[Turns.KO];
-
-        void quit() {
-            on = false;
-        }
-
-        @SuppressLint("MissingPermission")
-        @Override
-        public void run() {
-            AudioRecord rec = null;
-            NoiseSuppressor ns = null;
-            AcousticEchoCanceler aec = null;
-            AutomaticGainControl agc = null;
-            try {
-                int min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-                rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
-                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 32000));
-                if (rec.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException();
-                int id = rec.getAudioSessionId();
-                if (NoiseSuppressor.isAvailable() && (ns = NoiseSuppressor.create(id)) != null) ns.setEnabled(true);
-                if (AcousticEchoCanceler.isAvailable() && (aec = AcousticEchoCanceler.create(id)) != null) aec.setEnabled(true);
-                if (AutomaticGainControl.isAvailable() && (agc = AutomaticGainControl.create(id)) != null) agc.setEnabled(true);
-                rec.startRecording();
-                byte[] buf = new byte[3200];               // 100 ms
-                double floor = 200;
-                int loud = 0;
-                while (on) {
-                    int n = rec.read(buf, 0, buf.length);
-                    if (n < 0) throw new IllegalStateException();
-                    if (n == 0) continue;
-                    long now = SystemClock.elapsedRealtime();
-                    boolean silence = draining || player.busy() || now < muteUntil;
-                    double sq = 0;
-                    for (int i = 0; i + 1 < n; i += 2) {
-                        double v = (short) ((buf[i] & 0xff) | (buf[i + 1] << 8));
-                        sq += v * v;
-                    }
-                    double rms = Math.sqrt(sq / (n / 2.0));
-                    if (silence) {
-                        java.util.Arrays.fill(buf, 0, n, (byte) 0);
-                        loud = 0;
-                    } else if (rms > Math.max(floor * 2.5, 300)) {
-                        lastVoice = now;
-                        if (++loud >= 2) main.post(() -> heard = true);
-                        if (loud > 150) floor = rms;          // 15 s without a break: it is background noise
-                    } else {
-                        loud = 0;
-                        floor = rms < floor ? rms : floor * 0.95 + rms * 0.05;
-                    }
-                    if (!silence) {
-                        synchronized (micAudio) {
-                            if (micAudio.size() > 60 * 32000) {          // keep the last 30 s
-                                byte[] keep = micAudio.toByteArray();
-                                micAudio.reset();
-                                micAudio.write(keep, keep.length - 30 * 32000, 30 * 32000);
-                            }
-                            micAudio.write(buf, 0, n);
-                        }
-                    }
-                    if (mode != FROM_KO) ko.send(buf, n);    // to-Korean session hears Persian
-                    if (mode != FROM_FA) fa.send(buf, n);
-                    float level = silence ? 0f : (float) Math.min(1.0, Math.sqrt(rms / 6000.0));
-                    main.post(() -> {
-                        if (on) ui.onLevel(level);
-                    });
-                }
-            } catch (Exception e) {
-                main.post(() -> {
-                    if (!on) return;
-                    Engine.this.stop();
-                    ui.onError("میکروفون باز نشد؛ برنامهٔ دیگری از آن استفاده می‌کند؟");
-                });
-            } finally {
-                if (ns != null) ns.release();
-                if (aec != null) aec.release();
-                if (agc != null) agc.release();
-                if (rec != null) rec.release();
-            }
-        }
+        main.postDelayed(this::pump, 250);               // let the speaker's echo fade
     }
 }

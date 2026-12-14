@@ -2,6 +2,7 @@ package com.pol.translator;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -18,10 +19,13 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.util.Collections;
 
 public class MainActivity extends Activity implements Engine.Listener {
 
@@ -33,29 +37,24 @@ public class MainActivity extends Activity implements Engine.Listener {
     private static final int REQ_MIC = 7;
 
     private Prefs prefs;
+    private Claude claude;
     private Engine engine;
-    private TextAi ai;
 
     private final View[] pages = new View[3];
     private final TextView[] tabs = new TextView[3];
+    private final TextView[] scenarioChips = new TextView[Scenarios.ALL.length];
     private LinearLayout list, live, face;
     private ScrollView scroll;
-    private TextView status, hint, liveSrc, liveDst, btnAuto, btnFa, btnKo, faceTop, faceBottom;
+    private TextView status, who, hint, liveSrc, btnAuto, btnFa, btnKo, faceTop, faceBottom;
     private LevelView level;
     private int pendingMode = -1;
-    private final TextView[] scenarioChips = new TextView[Scenarios.ALL.length];
-    private android.speech.tts.TextToSpeech phoneVoice;
-    private boolean phoneVoiceReady;
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = new Prefs(this);
-        ai = new TextAi();
-        engine = new Engine(prefs, ai, this);
-        ai.prepare(prefs.geminiKey());
-        phoneVoice = new android.speech.tts.TextToSpeech(this,
-                st -> phoneVoiceReady = st == android.speech.tts.TextToSpeech.SUCCESS);
+        claude = new Claude();
+        engine = new Engine(this, prefs, claude, this);
 
         FrameLayout root = new FrameLayout(this);
         root.setBackground(gradient(0xFF0B1020, 0xFF111A33, 0));
@@ -64,7 +63,7 @@ public class MainActivity extends Activity implements Engine.Listener {
         LinearLayout app = column();
         TextView title = text("پُل  ·  다리", 22, TEXT);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setPadding(dp(18), dp(12), dp(18), dp(8));
+        title.setPadding(dp(18), dp(12), dp(18), dp(6));
         app.addView(title);
 
         FrameLayout content = new FrameLayout(this);
@@ -87,7 +86,8 @@ public class MainActivity extends Activity implements Engine.Listener {
         root.addView(app);
         root.addView(buildFace());
         setContentView(root);
-        show(prefs.geminiKey().isEmpty() ? 2 : 0);
+        show(prefs.claudeKey().isEmpty() ? 2 : 0);
+        onState();
     }
 
     // ---------------------------------------------------------------- pages
@@ -99,30 +99,27 @@ public class MainActivity extends Activity implements Engine.Listener {
         LinearLayout top = row();
         status = text("", 13, MUTED);
         top.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView faceBtn = chip("حالت رو‌در‌رو");
+        TextView phrases = chip("💬 جمله‌های آماده");
+        phrases.setOnClickListener(v -> showPhrases());
+        top.addView(phrases);
+        TextView faceBtn = chip("رو‌در‌رو");
         faceBtn.setOnClickListener(v -> face.setVisibility(View.VISIBLE));
         top.addView(faceBtn);
-        TextView phrasesBtn = chip("💬 جمله‌های آماده");
-        phrasesBtn.setOnClickListener(v -> showPhrases());
-        top.addView(phrasesBtn);
         page.addView(top);
 
-        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
+        HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout sc = row();
         for (int i = 0; i < Scenarios.ALL.length; i++) {
             final int k = i;
-            TextView c = chip(Scenarios.ALL[i].name);
-            scenarioChips[i] = c;
-            c.setOnClickListener(v -> {
+            scenarioChips[i] = chip(Scenarios.ALL[i].name);
+            scenarioChips[i].setOnClickListener(v -> {
                 prefs.setScenario(k);
                 markScenario();
-                engine.stop();
-                engine.disconnect();      // the live sessions take the situation at connection time
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
             lp.setMargins(dp(3), dp(6), dp(3), dp(4));
-            sc.addView(c, lp);
+            sc.addView(scenarioChips[i], lp);
         }
         hs.addView(sc);
         page.addView(hs);
@@ -130,42 +127,44 @@ public class MainActivity extends Activity implements Engine.Listener {
 
         scroll = new ScrollView(this);
         list = column();
-        hint = text("«گفتگوی خودکار»: هر دو نفر راحت حرف بزنند؛ زبان خودکار تشخیص داده می‌شود.\n\n"
-                + "دکمه‌های «فارسی» و «한국어»: ترجمهٔ جمله‌به‌جمله.", 15, MUTED);
+        hint = text("«گفتگوی خودکار»: نفر اول حرف می‌زند، ترجمه خوانده می‌شود، بعد نوبت نفر دوم است.\n\n"
+                + "دکمه‌های «فارسی» و «한국어»: یک جمله در هر بار. برای پایان، دوباره بزنید یا ساکت بمانید.", 15, MUTED);
         hint.setGravity(Gravity.CENTER);
-        hint.setPadding(dp(20), dp(70), dp(20), 0);
+        hint.setPadding(dp(20), dp(50), dp(20), 0);
         list.addView(hint);
-
         live = column();
         live.setPadding(dp(14), dp(12), dp(14), dp(12));
-        liveSrc = text("", 15, MUTED);
-        liveDst = text("", 21, TEXT);
+        liveSrc = text("", 18, TEXT);
         live.addView(liveSrc);
-        live.addView(liveDst);
         live.setVisibility(View.GONE);
         list.addView(live, spaced());
         scroll.addView(list);
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
+        LinearLayout meter = row();
+        who = chip("");
+        who.setOnClickListener(v -> engine.flipExpected());
+        meter.addView(who);
         level = new LevelView(this, GO1);
-        page.addView(level, new LinearLayout.LayoutParams(-1, dp(34)));
+        meter.addView(level, new LinearLayout.LayoutParams(0, dp(34), 1));
+        page.addView(meter);
 
         btnAuto = button("گفتگوی خودکار", GO1, GO2);
         btnAuto.setOnClickListener(v -> tap(Engine.AUTO));
-        page.addView(btnAuto, new LinearLayout.LayoutParams(-1, dp(58)));
+        page.addView(btnAuto, new LinearLayout.LayoutParams(-1, dp(56)));
 
         LinearLayout two = row();
-        btnFa = button("🎤 فارسی", FA1, FA2);
-        btnKo = button("🎤 한국어", KO1, KO2);
+        two.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        btnFa = button("", FA1, FA2);
+        btnKo = button("", KO1, KO2);
         btnFa.setOnClickListener(v -> tap(Engine.FROM_FA));
         btnKo.setOnClickListener(v -> tap(Engine.FROM_KO));
-        LinearLayout.LayoutParams a = new LinearLayout.LayoutParams(0, dp(72), 1);
+        LinearLayout.LayoutParams a = new LinearLayout.LayoutParams(0, dp(70), 1);
         a.setMargins(0, dp(10), dp(5), dp(6));
-        LinearLayout.LayoutParams b = new LinearLayout.LayoutParams(0, dp(72), 1);
+        LinearLayout.LayoutParams b = new LinearLayout.LayoutParams(0, dp(70), 1);
         b.setMargins(dp(5), dp(10), 0, dp(6));
         two.addView(btnFa, a);
         two.addView(btnKo, b);
-        two.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         page.addView(two);
         return page;
     }
@@ -176,23 +175,21 @@ public class MainActivity extends Activity implements Engine.Listener {
         face.setBackgroundColor(BG);
         face.setVisibility(View.GONE);
         face.setClickable(true);
-
         faceTop = text("말씀하세요", 28, TEXT);
         faceBottom = text("صحبت کنید", 28, TEXT);
         TextView ko = button("한국어로 말하기", KO1, KO2);
         TextView fa = button("فارسی حرف بزنم", FA1, FA2);
         ko.setOnClickListener(v -> tap(Engine.FROM_KO));
         fa.setOnClickListener(v -> tap(Engine.FROM_FA));
-
         LinearLayout upper = half(faceTop, ko);
         upper.setRotation(180);
         face.addView(upper, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout middle = row();
+        middle.setGravity(Gravity.CENTER);
         TextView auto = chip("خودکار / 자동");
         auto.setOnClickListener(v -> tap(Engine.AUTO));
         TextView close = chip("بستن ✕");
         close.setOnClickListener(v -> face.setVisibility(View.GONE));
-        middle.setGravity(Gravity.CENTER);
         middle.addView(auto);
         middle.addView(close);
         face.addView(middle);
@@ -226,30 +223,43 @@ public class MainActivity extends Activity implements Engine.Listener {
         TextView out = text("", 21, TEXT);
         out.setPadding(dp(14), dp(14), dp(14), dp(14));
         out.setBackground(box(CARD, 18, LINE));
-        out.setOnClickListener(v -> copy(out.getText().toString()));
         page.addView(out, spaced());
+        TextView en = text("", 14, MUTED);
+        en.setTextDirection(View.TEXT_DIRECTION_LTR);
+        page.addView(en);
+        LinearLayout actions = row();
+        TextView play = chip("🔊 پخش");
+        TextView copy = chip("کپی");
+        actions.addView(play);
+        actions.addView(copy);
+        page.addView(actions, spaced());
+        final boolean[] toKorean = {true};
+        copy.setOnClickListener(v -> copy(out.getText().toString()));
+        play.setOnClickListener(v -> {
+            if (!engine.say(out.getText().toString(), toKorean[0])) toast("صدای این زبان روی گوشی نصب نیست");
+        });
         go.setOnClickListener(v -> {
             String t = in.getText().toString().trim();
             if (t.isEmpty() || needKey()) return;
+            Boolean p = Script.isPersian(t);
+            boolean persian = p == null || p;
+            toKorean[0] = persian;
             out.setText("…");
-            String tone = Scenarios.koreanRule(prefs.tone()) + " " + Scenarios.persianRule(prefs.tone()) + " "
-                    + prefs.current().prompt();
-            String terms = prefs.glossary().isEmpty() ? "" : " Keep these names and terms exactly: " + prefs.glossary() + ".";
-            String sys = "You are an expert professional translator between Korean and Persian (Farsi). "
-                    + "If the text is Korean, translate it into Persian; if it is Persian, translate it into Korean. "
-                    + "Translate the exact meaning and intent naturally, as a native speaker would write it, never "
-                    + "word-for-word; keep names, numbers and units exactly; do not add or omit anything. " + tone
-                    + terms + " Output the translation only" + (prefs.showEnglish()
-                    ? ", then on a new line its English translation." : ".");
-            TextAi.Callback show = new TextAi.Callback() {
-                @Override
-                public void onResult(String r) { out.setText(r); }
+            en.setText("");
+            claude.translate(prefs.claudeKey(), prefs.accurate(),
+                    Prompts.system(persian, prefs.tone(), prefs.current(), prefs.glossary()),
+                    Prompts.user(Collections.emptyList(), t, persian), new Claude.Callback() {
+                        @Override
+                        public void onResult(String translation, String english) {
+                            out.setText(translation);
+                            en.setText(prefs.showEnglish() ? english : "");
+                        }
 
-                @Override
-                public void onError(String m) { out.setText(m); }
-            };
-            if (!prefs.claudeKey().isEmpty()) ai.claude(prefs.claudeKey(), sys, t, show);
-            else ai.ask(prefs.geminiKey(), sys, t, show);
+                        @Override
+                        public void onError(String m) {
+                            out.setText(m);
+                        }
+                    });
         });
         s.addView(page);
         return s;
@@ -260,56 +270,74 @@ public class MainActivity extends Activity implements Engine.Listener {
         LinearLayout page = column();
         page.setPadding(dp(14), dp(8), dp(14), dp(14));
 
-        page.addView(text("کلید Gemini API (از aistudio.google.com)", 14, MUTED));
-        EditText key = field("AIza…", prefs.geminiKey());
+        page.addView(text("کلید Claude API (از console.anthropic.com)", 14, MUTED));
+        EditText key = field("sk-ant-…", prefs.claudeKey());
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         page.addView(key, spaced());
-        page.addView(text("نام‌ها و اصطلاحات (اختیاری) — مثلاً: عدنان، دانشگاه گیونگسانگ، 항공우주공학과", 14, MUTED));
+        page.addView(text("نام‌ها و اصطلاحات (اختیاری) — مثلاً: عدنان = 아드난، ماخ = 마하", 14, MUTED));
         EditText terms = field("نام افراد، مکان‌ها، اصطلاحات رشته…", prefs.glossary());
         page.addView(terms, spaced());
-        page.addView(text("کلید Claude API (اختیاری و پولی) — اگر وارد کنید، ترجمهٔ نهایی را Claude می‌نویسد", 14, MUTED));
-        EditText claude = field("sk-ant-… (اختیاری)", prefs.claudeKey());
-        claude.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        page.addView(claude, spaced());
         TextView save = button("ذخیره", GO1, GO2);
         save.setOnClickListener(v -> {
-            prefs.setGeminiKey(key.getText().toString());
+            prefs.setClaudeKey(key.getText().toString());
             prefs.setGlossary(terms.getText().toString());
-            prefs.setClaudeKey(claude.getText().toString());
-            ai.prepare(prefs.geminiKey());
-            engine.stop();
-            engine.disconnect();
             toast("ذخیره شد");
             show(0);
         });
         page.addView(save, new LinearLayout.LayoutParams(-1, dp(52)));
 
-        page.addView(toggle("دقت بالا (هر جمله دوباره و با دقت ترجمه می‌شود؛ حدود ۲ ثانیه کندتر)",
-                prefs.accurate(), prefs::setAccurate), spaced());
         TextView tone = chip("");
         Runnable toneLabel = () -> tone.setText("سطح گفتار کره‌ای: " + Scenarios.TONE_NAMES[prefs.tone()]);
         toneLabel.run();
         tone.setOnClickListener(v -> {
             prefs.setTone((prefs.tone() + 1) % 3);
             toneLabel.run();
-            engine.stop();
-            engine.disconnect();
         });
         page.addView(tone, spaced());
-        page.addView(toggle("پخش صدای ترجمه", prefs.autoSpeak(), prefs::setAutoSpeak), spaced());
+        page.addView(toggle("مدل دقیق‌تر (Sonnet)؛ خاموش = سریع‌تر و ارزان‌تر (Haiku)", prefs.accurate(),
+                prefs::setAccurate), spaced());
+        page.addView(toggle("خواندن ترجمه با صدای گوشی", prefs.autoSpeak(), prefs::setAutoSpeak), spaced());
         page.addView(toggle("نمایش انگلیسی برای کنترل", prefs.showEnglish(), prefs::setShowEnglish), spaced());
 
         TextView pause = chip("");
-        Runnable label = () -> pause.setText("مکث برای پایان صحبت: "
-                + (prefs.pauseMs() == 600 ? "کوتاه (سریع‌تر)" : prefs.pauseMs() == 900 ? "متوسط" : "بلند (کمتر قطع می‌کند)"));
+        Runnable label = () -> pause.setText("صبر بعد از مکث گوینده: "
+                + (prefs.pauseMs() == 500 ? "کوتاه (سریع‌تر)" : prefs.pauseMs() == 900 ? "متوسط" : "بلند (کمتر قطع می‌کند)"));
         label.run();
         pause.setOnClickListener(v -> {
-            prefs.setPauseMs(prefs.pauseMs() == 600 ? 900 : prefs.pauseMs() == 900 ? 1500 : 600);
+            prefs.setPauseMs(prefs.pauseMs() == 500 ? 900 : prefs.pauseMs() == 900 ? 1600 : 500);
             label.run();
         });
         page.addView(pause, spaced());
-        page.addView(text("صدا برای ترجمه به سرور گوگل فرستاده می‌شود. در طرح رایگان، گوگل ممکن است از آن برای بهبود "
-                + "محصولاتش استفاده کند. این نسخه به اینترنت نیاز دارد.", 13, MUTED), spaced());
+
+        TextView check = chip("🔍 بررسی کلید، تشخیص گفتار و صدای گوشی");
+        TextView report = text("", 13, MUTED);
+        check.setOnClickListener(v -> {
+            prefs.setClaudeKey(key.getText().toString());
+            report.setText(engine.report() + "\nClaude: …");
+            if (prefs.claudeKey().isEmpty()) {
+                report.setText(engine.report() + "\nClaude: ✗ کلید وارد نشده");
+                return;
+            }
+            long t0 = System.currentTimeMillis();
+            claude.translate(prefs.claudeKey(), prefs.accurate(),
+                    Prompts.system(true, prefs.tone(), Scenarios.ALL[0], ""),
+                    Prompts.user(Collections.emptyList(), "سلام، وقت بخیر", true), new Claude.Callback() {
+                        @Override
+                        public void onResult(String translation, String english) {
+                            report.setText(engine.report() + "\nClaude: ✓ " + translation + "  ("
+                                    + (System.currentTimeMillis() - t0) / 100 / 10.0 + " ثانیه)");
+                        }
+
+                        @Override
+                        public void onError(String m) {
+                            report.setText(engine.report() + "\nClaude: ✗ " + m);
+                        }
+                    });
+        });
+        page.addView(check, spaced());
+        page.addView(report);
+        page.addView(text("شنیدن با سرویس گفتار رایگان گوشی (Google) و خواندن با صدای گوشی انجام می‌شود؛ "
+                + "فقط ترجمه با Claude است و هزینه‌اش از حساب Anthropic شما کم می‌شود.", 13, MUTED), spaced());
         s.addView(page);
         return s;
     }
@@ -339,13 +367,21 @@ public class MainActivity extends Activity implements Engine.Listener {
         }
     }
 
+    private void markScenario() {
+        for (int i = 0; i < scenarioChips.length; i++) {
+            boolean on = i == prefs.scenario();
+            scenarioChips[i].setBackground(on ? ripple(gradient(GO1, GO2, dp(18))) : ripple(box(CARD, 18, LINE)));
+            scenarioChips[i].setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        }
+    }
+
     // ---------------------------------------------------------------- actions
 
     private boolean needKey() {
-        if (!prefs.geminiKey().isEmpty()) return false;
+        if (!prefs.claudeKey().isEmpty()) return false;
         face.setVisibility(View.GONE);
         show(2);
-        toast("اول کلید Gemini را وارد کنید");
+        toast("اول کلید Claude را وارد کنید");
         return true;
     }
 
@@ -356,13 +392,11 @@ public class MainActivity extends Activity implements Engine.Listener {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
             return;
         }
-        live.setVisibility(View.GONE);
-        if (engine.speaking()) engine.stopSpeaking();
         if (engine.running() && engine.mode() == mode) {
-            if (mode == Engine.AUTO || engine.draining()) engine.stop();
+            if (mode == Engine.AUTO) engine.stop();
             else engine.finishSentence();
         } else {
-            engine.start(mode);                       // switching direction is immediate
+            engine.start(mode);                      // switching language is immediate
         }
     }
 
@@ -374,6 +408,26 @@ public class MainActivity extends Activity implements Engine.Listener {
         pendingMode = -1;
     }
 
+    /** Checked, ready phrases for the chosen situation: shown and read aloud in Korean. */
+    private void showPhrases() {
+        Scenarios.Scenario sc = prefs.current();
+        String[] items = new String[sc.phrases.length];
+        for (int i = 0; i < items.length; i++) items[i] = sc.phrases[i][0] + "\n" + sc.phrases[i][1];
+        new AlertDialog.Builder(this)
+                .setTitle(sc.name)
+                .setItems(items, (d, i) -> {
+                    engine.stop();
+                    Engine.Turn t = new Engine.Turn(true);
+                    t.source = sc.phrases[i][0];
+                    t.translation = sc.phrases[i][1];
+                    t.translatedFor = t.source;
+                    onTurn(t);
+                    if (prefs.autoSpeak() && !engine.say(t.translation, true)) toast("صدای کره‌ای روی گوشی نصب نیست؛ متن را نشان دهید");
+                })
+                .setNegativeButton("بستن", null)
+                .show();
+    }
+
     // ---------------------------------------------------------------- engine events
 
     @Override
@@ -381,110 +435,81 @@ public class MainActivity extends Activity implements Engine.Listener {
         if (status == null) return;
         boolean on = engine.running();
         int m = engine.mode();
+        boolean fa = engine.expectPersian();
         btnAuto.setText(on && m == Engine.AUTO ? "توقف" : "گفتگوی خودکار");
         btnFa.setText(on && m == Engine.FROM_FA ? "■ تمام شد" : "🎤 فارسی");
         btnKo.setText(on && m == Engine.FROM_KO ? "■ 끝" : "🎤 한국어");
         String s;
-        if (engine.speaking()) s = "🔊 پخش ترجمه…";
-        else if (engine.refining()) s = "در حال دقیق‌تر کردن ترجمه…";
-        else if (!on) s = "آماده";
-        else if (engine.draining()) s = "در حال ترجمه…";
-        else if (engine.connecting()) s = "در حال اتصال… می‌توانید حرف بزنید";
-        else s = m == Engine.AUTO ? "گوش می‌دهم (فارسی / 한국어)" : m == Engine.FROM_FA ? "فارسی بگویید…" : "한국어로 말씀하세요…";
+        if (engine.speaking()) s = "🔊 در حال خواندن ترجمه…";
+        else if (engine.translating()) s = "در حال ترجمه…";
+        else if (engine.listening()) s = fa ? "🎤 گوش می‌دهم — فارسی" : "🎤 듣고 있습니다 — 한국어";
+        else s = on ? "…" : "آماده";
         status.setText(s);
-        level.setColor(on && m == Engine.FROM_FA ? FA1 : on && m == Engine.FROM_KO ? KO1 : GO1);
-        if (!on) {
-            level.clear();
-            live.setVisibility(View.GONE);
-        }
+        who.setText(fa ? "نوبت: فارسی ⇄" : "차례: 한국어 ⇄");
+        who.setVisibility(on && m == Engine.AUTO ? View.VISIBLE : View.GONE);
+        level.setColor(fa ? FA1 : KO1);
+        if (!engine.listening()) level.clear();
+        if (!on) live.setVisibility(View.GONE);
         if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     @Override
-    public void onLive(int ch, String source, String translation) {
+    public void onPartial(boolean persian, String text) {
         hint.setVisibility(View.GONE);
-        live.setBackground(box(ch == Turns.KO ? FA_BG : KO_BG, 20, LINE));
-        liveSrc.setText(source);
-        liveDst.setText(translation.isEmpty() ? "…" : translation);
+        live.setBackground(box(persian ? FA_BG : KO_BG, 20, LINE));
+        liveSrc.setText(text);
         live.setVisibility(View.VISIBLE);
-        if (!translation.isEmpty()) (ch == Turns.FA ? faceBottom : faceTop).setText(translation);
+        (persian ? faceBottom : faceTop).setText(text);
         scrollDown();
     }
 
     @Override
-    public void onTurn(Turns.Turn t) {
-        boolean persianSpeaker = t.channel == Turns.KO;
+    public void onTurn(Engine.Turn t) {
         hint.setVisibility(View.GONE);
         live.setVisibility(View.GONE);
-
         LinearLayout card = column();
         card.setPadding(dp(14), dp(12), dp(14), dp(12));
-        card.setBackground(box(persianSpeaker ? FA_BG : KO_BG, 20, persianSpeaker ? 0xFF6B4A1E : 0xFF2C4380));
-        TextView src = text(t.source, 15, MUTED);
-        TextView dst = text(t.translation, 22, TEXT);
+        card.setBackground(box(t.persian ? FA_BG : KO_BG, 20, t.persian ? 0xFF6B4A1E : 0xFF2C4380));
+        TextView src = text("", 15, MUTED);
+        TextView dst = text("", 22, TEXT);
         TextView en = text("", 13, MUTED);
         en.setTextDirection(View.TEXT_DIRECTION_LTR);
-        en.setVisibility(View.GONE);
-        TextView badge = text("⏳ در حال دقیق‌تر کردن ترجمه…", 12, persianSpeaker ? FA1 : KO1);
-        badge.setVisibility(t.refining ? View.VISIBLE : View.GONE);
-        if (t.refining) dst.setAlpha(0.55f);
         card.addView(src);
         card.addView(dst);
         card.addView(en);
-        card.addView(badge);
-
         LinearLayout actions = row();
         TextView play = chip("🔊 پخش");
         play.setOnClickListener(v -> {
-            if (t.spoken != null || t.audio.length > 0) engine.replay(t.spoken != null ? t.spoken : t.audio);
-            else if (speakText(t.translation, t.channel == Turns.KO)) engine.muteFor(t.translation);
+            if (!engine.say(t.translation, t.persian)) toast("صدای این زبان روی گوشی نصب نیست");
         });
         TextView copy = chip("کپی");
         copy.setOnClickListener(v -> copy(t.translation));
         actions.addView(play);
         actions.addView(copy);
         card.addView(actions);
-        t.view = new TextView[]{src, dst, en, badge};
+        t.view = new TextView[]{src, dst, en};
         list.addView(card, list.indexOfChild(live), spaced());
-        if (list.getChildCount() > 62) list.removeViewAt(1);    // keep memory use flat
-        showFace(t);
-        scrollDown();
-
-        if (!t.refining && prefs.showEnglish()) {
-            ai.ask(prefs.geminiKey(), "Translate into English. Output the translation only.",
-                    t.source.isEmpty() ? t.translation : t.source, new TextAi.Callback() {
-                        @Override
-                        public void onResult(String r) {
-                            en.setText(r);
-                            en.setVisibility(View.VISIBLE);
-                        }
-
-                        @Override
-                        public void onError(String m) { }
-                    });
-        }
+        if (list.getChildCount() > 62) list.removeViewAt(1);       // keep memory use flat
+        onUpdate(t);
     }
 
     @Override
-    public void onRefined(Turns.Turn t) {
+    public void onUpdate(Engine.Turn t) {
         if (!(t.view instanceof TextView[])) return;
         TextView[] v = (TextView[]) t.view;
+        live.setVisibility(View.GONE);
         v[0].setText(t.source);
-        v[1].setText(t.translation);
-        v[1].setAlpha(1f);
-        if (prefs.showEnglish() && !t.english.isEmpty()) {
-            v[2].setText(t.english);
-            v[2].setVisibility(View.VISIBLE);
+        boolean fresh = t.translatedFor.equals(t.source);
+        v[1].setText(t.translation.isEmpty() ? (t.failed ? "(ترجمه انجام نشد)" : "…") : t.translation);
+        v[1].setAlpha(fresh || t.failed ? 1f : 0.5f);
+        v[2].setText(prefs.showEnglish() && fresh ? t.english : "");
+        v[2].setVisibility(v[2].getText().length() > 0 ? View.VISIBLE : View.GONE);
+        if (fresh) {
+            (t.persian ? faceTop : faceBottom).setText(t.translation);
+            (t.persian ? faceBottom : faceTop).setText(t.source);
         }
-        v[3].setText(t.refined ? "✓ ترجمهٔ دقیق" : "ترجمهٔ سریع (اصلاح دقیق انجام نشد)");
-        showFace(t);
-    }
-
-    private void showFace(Turns.Turn t) {
-        boolean persianSpeaker = t.channel == Turns.KO;
-        (persianSpeaker ? faceTop : faceBottom).setText(t.translation);
-        (persianSpeaker ? faceBottom : faceTop).setText(t.source);
+        scrollDown();
     }
 
     @Override
@@ -503,70 +528,12 @@ public class MainActivity extends Activity implements Engine.Listener {
         super.onPause();
         engine.stop();
         engine.stopSpeaking();
-        engine.disconnect();
-    }
-
-    private void markScenario() {
-        for (int i = 0; i < scenarioChips.length; i++) {
-            boolean on = i == prefs.scenario();
-            scenarioChips[i].setBackground(on ? ripple(gradient(GO1, GO2, dp(18))) : ripple(box(CARD, 18, LINE)));
-            scenarioChips[i].setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        }
-    }
-
-    /** Ready, checked phrases for the chosen situation: tap one and it is shown and spoken in Korean. */
-    private void showPhrases() {
-        Scenarios.Scenario sc = prefs.current();
-        String[] items = new String[sc.phrases.length];
-        for (int i = 0; i < items.length; i++) items[i] = sc.phrases[i][0] + "\n" + sc.phrases[i][1];
-        new android.app.AlertDialog.Builder(this)
-                .setTitle(sc.name)
-                .setItems(items, (d, i) -> sayPhrase(sc.phrases[i][0], sc.phrases[i][1]))
-                .setNegativeButton("بستن", null)
-                .show();
-    }
-
-    private void sayPhrase(String fa, String ko) {
-        engine.stop();
-        Turns.Turn t = new Turns.Turn(Turns.KO, fa, ko, new byte[0]);
-        t.refined = true;
-        onTurn(t);
-        ((TextView[]) t.view)[3].setText("✓ جملهٔ آماده");
-        ((TextView[]) t.view)[3].setVisibility(View.VISIBLE);
-        if (!prefs.autoSpeak()) return;
-        if (prefs.geminiKey().isEmpty()) {
-            speakText(ko, true);
-            return;
-        }
-        ai.speak(prefs.geminiKey(), ko, new TextAi.Speech() {
-            @Override
-            public void onResult(byte[] pcm) {
-                t.spoken = pcm;
-                engine.replay(pcm);
-            }
-
-            @Override
-            public void onError(String m) {
-                if (!speakText(ko, true)) toast("صدای کره‌ای در دسترس نیست؛ متن را نشان دهید");
-            }
-        });
-    }
-
-    @Override
-    public boolean speakText(String text, boolean korean) {
-        if (!phoneVoiceReady || phoneVoice == null) return false;
-        java.util.Locale l = korean ? java.util.Locale.KOREA : new java.util.Locale("fa", "IR");
-        if (phoneVoice.isLanguageAvailable(l) < android.speech.tts.TextToSpeech.LANG_AVAILABLE) return false;
-        phoneVoice.setLanguage(l);
-        phoneVoice.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "pol");
-        return true;
     }
 
     @Override
     protected void onDestroy() {
-        if (phoneVoice != null) phoneVoice.shutdown();
         engine.release();
-        ai.close();
+        claude.close();
         super.onDestroy();
     }
 
