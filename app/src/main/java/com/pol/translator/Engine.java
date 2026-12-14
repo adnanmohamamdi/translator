@@ -29,7 +29,7 @@ final class Engine implements LiveSession.Listener {
     private final Prefs prefs;
     private final Listener ui;
     private final TextAi ai;
-    private final java.io.ByteArrayOutputStream heard = new java.io.ByteArrayOutputStream();   // mic audio of this turn
+    private final java.io.ByteArrayOutputStream micAudio = new java.io.ByteArrayOutputStream();   // mic audio of this turn
     private final java.util.ArrayDeque<String> history = new java.util.ArrayDeque<>();
     private int refining;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -204,15 +204,47 @@ final class Engine implements LiveSession.Listener {
                         if (!source.isEmpty()) t.source = source;
                         t.translation = translation;
                         t.english = english;
-                        finish(t, true);
+                        withClaude(t, from, to, persian, true);
                     }
 
                     @Override
                     public void onError(String message) {
-                        finish(t, false);
+                        withClaude(t, from, to, persian, false);
                     }
                 });
         ui.onState();
+    }
+
+    /** With the user's own Claude key, Claude writes the final translation; without it, Gemini's stays. */
+    private void withClaude(Turns.Turn t, String from, String to, boolean toKorean, boolean refined) {
+        String key = prefs.claudeKey();
+        if (key.isEmpty() || t.source.isEmpty()) {
+            finish(t, refined);
+            return;
+        }
+        String sys = "You are an expert professional interpreter between Korean and Persian (Farsi) in live "
+                + "conversations in Korea. Translate the speaker's " + from + " utterance into " + to + " so the listener "
+                + "understands exactly what was meant: faithful to meaning and intent, natural as a native speaker would "
+                + "say it, never word-for-word. Keep names, numbers, dates, prices and units exactly; add or omit nothing. "
+                + "The utterance comes from speech recognition and may contain small errors: infer the intended meaning "
+                + "from context. " + register(toKorean) + " Also give an English translation. "
+                + "Respond only with JSON: {\"translation\": \"...\", \"english\": \"...\"}.";
+        ai.claude(key, sys, context() + "Utterance (" + from + "): " + t.source, new TextAi.Callback() {
+            @Override
+            public void onResult(String r) {
+                String[] j = TextAi.translationJson(r);
+                if (j != null) {
+                    t.translation = j[0];
+                    if (!j[1].isEmpty()) t.english = j[1];
+                }
+                finish(t, refined || j != null);
+            }
+
+            @Override
+            public void onError(String message) {
+                finish(t, refined);
+            }
+        });
     }
 
     /** The accurate result is in (or failed): show it, then read it aloud. */
@@ -274,9 +306,9 @@ final class Engine implements LiveSession.Listener {
     /** Microphone audio since the last turn, without the silence around it (max 50 s). */
     private byte[] takeHeard() {
         byte[] all;
-        synchronized (heard) {
-            all = heard.toByteArray();
-            heard.reset();
+        synchronized (micAudio) {
+            all = micAudio.toByteArray();
+            micAudio.reset();
         }
         return Pcm.trim(all, 3200, 4, 50 * 32000);
     }
@@ -378,13 +410,13 @@ final class Engine implements LiveSession.Listener {
                         floor = rms < floor ? rms : floor * 0.95 + rms * 0.05;
                     }
                     if (!silence) {
-                        synchronized (heard) {
-                            if (heard.size() > 60 * 32000) {          // keep the last 30 s
-                                byte[] keep = heard.toByteArray();
-                                heard.reset();
-                                heard.write(keep, keep.length - 30 * 32000, 30 * 32000);
+                        synchronized (micAudio) {
+                            if (micAudio.size() > 60 * 32000) {          // keep the last 30 s
+                                byte[] keep = micAudio.toByteArray();
+                                micAudio.reset();
+                                micAudio.write(keep, keep.length - 30 * 32000, 30 * 32000);
                             }
-                            heard.write(buf, 0, n);
+                            micAudio.write(buf, 0, n);
                         }
                     }
                     if (mode != FROM_KO) ko.send(buf, n);    // to-Korean session hears Persian

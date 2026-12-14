@@ -179,6 +179,58 @@ final class TextAi {
         });
     }
 
+    /** Claude (optional, only with the user's own key): translation of an already-transcribed utterance. */
+    void claude(String key, String system, String text, Callback cb) {
+        io.execute(() -> {
+            String error = "خطای Claude";
+            for (String model : new String[]{"claude-sonnet-5-5", "claude-haiku-5-5"}) {
+                try {
+                    JSONObject body = new JSONObject().put("model", model).put("max_tokens", 1500)
+                            .put("temperature", 0.2).put("system", system)
+                            .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", text)));
+                    Request req = new Request.Builder().url("https://api.anthropic.com/v1/messages")
+                            .header("x-api-key", key).header("anthropic-version", "2023-06-01")
+                            .post(RequestBody.create(body.toString(), MediaType.get("application/json"))).build();
+                    try (Response res = http.newCall(req).execute()) {
+                        String s = res.body() == null ? "" : res.body().string();
+                        if (res.code() == 401 || res.code() == 403) {
+                            error = "کلید Claude پذیرفته نشد";
+                            break;
+                        }
+                        if (!res.isSuccessful()) {
+                            error = "خطای Claude (" + res.code() + ")";
+                            continue;
+                        }
+                        JSONArray c = new JSONObject(s).getJSONArray("content");
+                        StringBuilder out = new StringBuilder();
+                        for (int i = 0; i < c.length(); i++) out.append(c.getJSONObject(i).optString("text"));
+                        String r = out.toString().trim();
+                        if (r.isEmpty()) continue;
+                        main.post(() -> cb.onResult(r));
+                        return;
+                    }
+                } catch (Exception e) {
+                    error = "اتصال به Claude برقرار نشد";
+                }
+            }
+            String m = error;
+            main.post(() -> cb.onError(m));
+        });
+    }
+
+    /** Pulls {"translation","english"} out of a model's JSON answer. */
+    static String[] translationJson(String r) {
+        try {
+            r = r.trim();
+            int a = r.indexOf('{'), b = r.lastIndexOf('}');
+            JSONObject j = new JSONObject(a >= 0 && b > a ? r.substring(a, b + 1) : r);
+            String t = j.optString("translation").trim();
+            return t.isEmpty() ? null : new String[]{t, j.optString("english").trim()};
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private JSONObject config(JSONObject body, boolean think, boolean json) throws Exception {
         JSONObject g = new JSONObject().put("temperature", 0.2);
         if (json) g.put("responseMimeType", "application/json");

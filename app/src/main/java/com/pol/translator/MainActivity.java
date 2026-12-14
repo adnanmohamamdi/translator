@@ -205,18 +205,21 @@ public class MainActivity extends Activity implements Engine.Listener {
             out.setText("…");
             String tone = prefs.formal() ? "polite and formal" : "friendly and casual";
             String terms = prefs.glossary().isEmpty() ? "" : " Keep these names and terms exactly: " + prefs.glossary() + ".";
-            ai.ask(prefs.geminiKey(), "You are an expert professional translator between Korean and Persian (Farsi). "
+            String sys = "You are an expert professional translator between Korean and Persian (Farsi). "
                     + "If the text is Korean, translate it into Persian; if it is Persian, translate it into Korean. "
                     + "Translate the exact meaning and intent naturally, as a native speaker would write it, never "
                     + "word-for-word; keep names, numbers and units exactly; do not add or omit anything. Use a " + tone
                     + " tone." + terms + " Output the translation only" + (prefs.showEnglish()
-                    ? ", then on a new line its English translation." : "."), t, new TextAi.Callback() {
+                    ? ", then on a new line its English translation." : ".");
+            TextAi.Callback show = new TextAi.Callback() {
                 @Override
                 public void onResult(String r) { out.setText(r); }
 
                 @Override
                 public void onError(String m) { out.setText(m); }
-            });
+            };
+            if (!prefs.claudeKey().isEmpty()) ai.claude(prefs.claudeKey(), sys, t, show);
+            else ai.ask(prefs.geminiKey(), sys, t, show);
         });
         s.addView(page);
         return s;
@@ -234,10 +237,15 @@ public class MainActivity extends Activity implements Engine.Listener {
         page.addView(text("نام‌ها و اصطلاحات (اختیاری) — مثلاً: عدنان، دانشگاه گیونگسانگ، 항공우주공학과", 14, MUTED));
         EditText terms = field("نام افراد، مکان‌ها، اصطلاحات رشته…", prefs.glossary());
         page.addView(terms, spaced());
+        page.addView(text("کلید Claude API (اختیاری و پولی) — اگر وارد کنید، ترجمهٔ نهایی را Claude می‌نویسد", 14, MUTED));
+        EditText claude = field("sk-ant-… (اختیاری)", prefs.claudeKey());
+        claude.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        page.addView(claude, spaced());
         TextView save = button("ذخیره", GO1, GO2);
         save.setOnClickListener(v -> {
             prefs.setGeminiKey(key.getText().toString());
             prefs.setGlossary(terms.getText().toString());
+            prefs.setClaudeKey(claude.getText().toString());
             ai.prepare(prefs.geminiKey());
             engine.stop();
             engine.disconnect();

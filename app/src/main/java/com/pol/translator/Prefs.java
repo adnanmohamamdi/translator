@@ -23,6 +23,10 @@ final class Prefs {
     boolean showEnglish() { return sp.getBoolean("show_english", true); }
     void setShowEnglish(boolean v) { sp.edit().putBoolean("show_english", v).apply(); }
 
+    /** Optional Anthropic key: if set, Claude writes the final translation (paid by the key owner). */
+    String claudeKey() { return sp.getString("claude_key", "").replaceAll("\\s+", ""); }
+    void setClaudeKey(String v) { sp.edit().putString("claude_key", v.trim()).apply(); }
+
     /** Re-translate each finished turn carefully (about 2 s slower, much more accurate). */
     boolean accurate() { return sp.getBoolean("accurate", true); }
     void setAccurate(boolean v) { sp.edit().putBoolean("accurate", v).apply(); }
