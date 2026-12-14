@@ -10,8 +10,8 @@ android {
         applicationId "com.pol.translator"
         minSdk 24
         targetSdk 34
-        versionCode 11
-        versionName "3.0"
+        versionCode 12
+        versionName "4.0"
     }
 
     // A fixed key so every new version installs over the previous one.
