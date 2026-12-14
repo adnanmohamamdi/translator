@@ -10,12 +10,8 @@ android {
         applicationId "com.pol.translator"
         minSdk 24
         targetSdk 34
-        versionCode 10
-        versionName "2.0"
-        ndk {
-            // Real phones only: keeps the app small (offline speech + translation libraries).
-            abiFilters 'arm64-v8a', 'armeabi-v7a'
-        }
+        versionCode 11
+        versionName "3.0"
     }
 
     // A fixed key so every new version installs over the previous one.
@@ -40,11 +36,6 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    packaging {
-        jniLibs {
-            useLegacyPackaging = true   // JNA (used by Vosk) loads libraries from disk
-        }
-    }
 
     lint {
         checkReleaseBuilds false
@@ -53,8 +44,6 @@ android {
 }
 
 dependencies {
-    implementation 'com.google.mlkit:translate:17.0.3'
-    // Offline speech recognition (Persian + Korean models are downloaded at first use).
-    implementation 'net.java.dev.jna:jna:5.18.1@aar'
-    implementation 'com.alphacephei:vosk-android:0.3.75@aar'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'   // WebSocket for Gemini Live Translate
+    testImplementation 'junit:junit:4.13.2'
 }
