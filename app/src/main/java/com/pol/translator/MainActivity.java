@@ -48,8 +48,9 @@ public class MainActivity extends Activity implements Engine.Listener {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = new Prefs(this);
-        engine = new Engine(prefs, this);
         ai = new TextAi();
+        engine = new Engine(prefs, ai, this);
+        ai.prepare(prefs.geminiKey());
 
         FrameLayout root = new FrameLayout(this);
         root.setBackground(gradient(0xFF0B1020, 0xFF111A33, 0));
@@ -203,8 +204,12 @@ public class MainActivity extends Activity implements Engine.Listener {
             if (t.isEmpty() || needKey()) return;
             out.setText("…");
             String tone = prefs.formal() ? "polite and formal" : "friendly and casual";
-            ai.ask(prefs.geminiKey(), "Translate Korean into Persian, or Persian into Korean, in a " + tone
-                    + " tone. Output the translation only" + (prefs.showEnglish()
+            String terms = prefs.glossary().isEmpty() ? "" : " Keep these names and terms exactly: " + prefs.glossary() + ".";
+            ai.ask(prefs.geminiKey(), "You are an expert professional translator between Korean and Persian (Farsi). "
+                    + "If the text is Korean, translate it into Persian; if it is Persian, translate it into Korean. "
+                    + "Translate the exact meaning and intent naturally, as a native speaker would write it, never "
+                    + "word-for-word; keep names, numbers and units exactly; do not add or omit anything. Use a " + tone
+                    + " tone." + terms + " Output the translation only" + (prefs.showEnglish()
                     ? ", then on a new line its English translation." : "."), t, new TextAi.Callback() {
                 @Override
                 public void onResult(String r) { out.setText(r); }
@@ -226,9 +231,14 @@ public class MainActivity extends Activity implements Engine.Listener {
         EditText key = field("AIza…", prefs.geminiKey());
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         page.addView(key, spaced());
-        TextView save = button("ذخیرهٔ کلید", GO1, GO2);
+        page.addView(text("نام‌ها و اصطلاحات (اختیاری) — مثلاً: عدنان، دانشگاه گیونگسانگ، 항공우주공학과", 14, MUTED));
+        EditText terms = field("نام افراد، مکان‌ها، اصطلاحات رشته…", prefs.glossary());
+        page.addView(terms, spaced());
+        TextView save = button("ذخیره", GO1, GO2);
         save.setOnClickListener(v -> {
             prefs.setGeminiKey(key.getText().toString());
+            prefs.setGlossary(terms.getText().toString());
+            ai.prepare(prefs.geminiKey());
             engine.stop();
             engine.disconnect();
             toast("ذخیره شد");
@@ -236,6 +246,8 @@ public class MainActivity extends Activity implements Engine.Listener {
         });
         page.addView(save, new LinearLayout.LayoutParams(-1, dp(52)));
 
+        page.addView(toggle("دقت بالا (هر جمله دوباره و با دقت ترجمه می‌شود؛ حدود ۲ ثانیه کندتر)",
+                prefs.accurate(), prefs::setAccurate), spaced());
         page.addView(toggle("لحن رسمی", prefs.formal(), on -> {
             prefs.setFormal(on);
             engine.stop();
@@ -331,6 +343,7 @@ public class MainActivity extends Activity implements Engine.Listener {
         btnKo.setText(on && m == Engine.FROM_KO ? "■ 끝" : "🎤 한국어");
         String s;
         if (engine.speaking()) s = "🔊 پخش ترجمه…";
+        else if (engine.refining()) s = "در حال دقیق‌تر کردن ترجمه…";
         else if (!on) s = "آماده";
         else if (engine.draining()) s = "در حال ترجمه…";
         else if (engine.connecting()) s = "در حال اتصال… می‌توانید حرف بزنید";
@@ -361,33 +374,38 @@ public class MainActivity extends Activity implements Engine.Listener {
         boolean persianSpeaker = t.channel == Turns.KO;
         hint.setVisibility(View.GONE);
         live.setVisibility(View.GONE);
-        (persianSpeaker ? faceTop : faceBottom).setText(t.translation);
-        (persianSpeaker ? faceBottom : faceTop).setText(t.source);
 
         LinearLayout card = column();
         card.setPadding(dp(14), dp(12), dp(14), dp(12));
         card.setBackground(box(persianSpeaker ? FA_BG : KO_BG, 20, persianSpeaker ? 0xFF6B4A1E : 0xFF2C4380));
-        card.addView(text(t.source, 15, MUTED));
+        TextView src = text(t.source, 15, MUTED);
         TextView dst = text(t.translation, 22, TEXT);
-        card.addView(dst);
         TextView en = text("", 13, MUTED);
         en.setTextDirection(View.TEXT_DIRECTION_LTR);
         en.setVisibility(View.GONE);
+        TextView badge = text("⏳ در حال دقیق‌تر کردن ترجمه…", 12, persianSpeaker ? FA1 : KO1);
+        badge.setVisibility(t.refining ? View.VISIBLE : View.GONE);
+        if (t.refining) dst.setAlpha(0.55f);
+        card.addView(src);
+        card.addView(dst);
         card.addView(en);
+        card.addView(badge);
 
         LinearLayout actions = row();
         TextView play = chip("🔊 پخش");
-        play.setOnClickListener(v -> engine.replay(t.audio));
+        play.setOnClickListener(v -> engine.replay(t.spoken != null ? t.spoken : t.audio));
         TextView copy = chip("کپی");
         copy.setOnClickListener(v -> copy(t.translation));
         actions.addView(play);
         actions.addView(copy);
         card.addView(actions);
+        t.view = new TextView[]{src, dst, en, badge};
         list.addView(card, list.indexOfChild(live), spaced());
         if (list.getChildCount() > 62) list.removeViewAt(1);    // keep memory use flat
+        showFace(t);
         scrollDown();
 
-        if (prefs.showEnglish()) {
+        if (!t.refining && prefs.showEnglish()) {
             ai.ask(prefs.geminiKey(), "Translate into English. Output the translation only.",
                     t.source.isEmpty() ? t.translation : t.source, new TextAi.Callback() {
                         @Override
@@ -400,6 +418,27 @@ public class MainActivity extends Activity implements Engine.Listener {
                         public void onError(String m) { }
                     });
         }
+    }
+
+    @Override
+    public void onRefined(Turns.Turn t) {
+        if (!(t.view instanceof TextView[])) return;
+        TextView[] v = (TextView[]) t.view;
+        v[0].setText(t.source);
+        v[1].setText(t.translation);
+        v[1].setAlpha(1f);
+        if (prefs.showEnglish() && !t.english.isEmpty()) {
+            v[2].setText(t.english);
+            v[2].setVisibility(View.VISIBLE);
+        }
+        v[3].setText(t.refined ? "✓ ترجمهٔ دقیق" : "ترجمهٔ سریع (اصلاح دقیق انجام نشد)");
+        showFace(t);
+    }
+
+    private void showFace(Turns.Turn t) {
+        boolean persianSpeaker = t.channel == Turns.KO;
+        (persianSpeaker ? faceTop : faceBottom).setText(t.translation);
+        (persianSpeaker ? faceBottom : faceTop).setText(t.source);
     }
 
     @Override

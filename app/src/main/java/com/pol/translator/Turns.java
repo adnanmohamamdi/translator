@@ -13,8 +13,11 @@ final class Turns {
 
     static final class Turn {
         final int channel;
-        final String source, translation;
-        final byte[] audio;
+        final byte[] audio;          // live (draft) speech
+        String source, translation, english = "";
+        byte[] spoken;               // speech of the accurate translation
+        boolean refining, refined;
+        Object view;
 
         Turn(int channel, String source, String translation, byte[] audio) {
             this.channel = channel;

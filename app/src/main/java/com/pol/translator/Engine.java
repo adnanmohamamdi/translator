@@ -21,12 +21,17 @@ final class Engine implements LiveSession.Listener {
         void onState();
         void onLive(int ch, String source, String translation);
         void onTurn(Turns.Turn turn);
+        void onRefined(Turns.Turn turn);
         void onLevel(float level);
         void onError(String message);
     }
 
     private final Prefs prefs;
     private final Listener ui;
+    private final TextAi ai;
+    private final java.io.ByteArrayOutputStream heard = new java.io.ByteArrayOutputStream();   // mic audio of this turn
+    private final java.util.ArrayDeque<String> history = new java.util.ArrayDeque<>();
+    private int refining;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Turns turns = new Turns();
     private final Player player;
@@ -41,8 +46,9 @@ final class Engine implements LiveSession.Listener {
     private boolean running, heard, connected;
     private long startedAt, drainAt;
 
-    Engine(Prefs prefs, Listener ui) {
+    Engine(Prefs prefs, TextAi ai, Listener ui) {
         this.prefs = prefs;
+        this.ai = ai;
         this.ui = ui;
         this.player = new Player(() -> {
             muteUntil = SystemClock.elapsedRealtime() + 350;
@@ -55,12 +61,14 @@ final class Engine implements LiveSession.Listener {
     int mode() { return mode; }
     boolean draining() { return draining; }
     boolean speaking() { return player.busy(); }
+    boolean refining() { return refining > 0; }
     boolean connecting() { return running && !connected; }
 
     void start(int newMode) {
         stopMic();
         player.stop();
         turns.clear();
+        takeHeard();
         mode = newMode;
         draining = false;
         heard = false;
@@ -171,6 +179,8 @@ final class Engine implements LiveSession.Listener {
     };
 
     private void deliver(Turns.Turn t) {
+        byte[] mic = takeHeard();
+        t.refining = prefs.accurate() && mic.length >= 6400;
         ui.onTurn(t);
         if (mode != AUTO) {
             running = false;
@@ -178,8 +188,97 @@ final class Engine implements LiveSession.Listener {
             stopMic();
             closeWhenIdle();
         }
-        if (prefs.autoSpeak()) player.play(t.audio);
+        if (!t.refining) {
+            remember(t);
+            if (prefs.autoSpeak()) player.play(t.audio);
+            ui.onState();
+            return;
+        }
+        refining++;
+        boolean persian = t.channel == Turns.KO;
+        String from = persian ? "Persian (Farsi)" : "Korean", to = persian ? "Korean" : "Persian (Farsi)";
+        ai.refine(prefs.geminiKey(), Pcm.wav(mic, 16000), from, to, register(persian), t.source, t.translation,
+                context(), new TextAi.Refined() {
+                    @Override
+                    public void onResult(String source, String translation, String english) {
+                        if (!source.isEmpty()) t.source = source;
+                        t.translation = translation;
+                        t.english = english;
+                        finish(t, true);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        finish(t, false);
+                    }
+                });
         ui.onState();
+    }
+
+    /** The accurate result is in (or failed): show it, then read it aloud. */
+    private void finish(Turns.Turn t, boolean refined) {
+        t.refining = false;
+        t.refined = refined;
+        remember(t);
+        ui.onRefined(t);
+        if (!prefs.autoSpeak() || !refined) {
+            refining--;
+            if (prefs.autoSpeak()) player.play(t.audio);
+            ui.onState();
+            return;
+        }
+        ai.speak(prefs.geminiKey(), t.translation, new TextAi.Speech() {
+            @Override
+            public void onResult(byte[] pcm) {
+                refining--;
+                t.spoken = pcm;
+                player.play(pcm);
+                ui.onState();
+            }
+
+            @Override
+            public void onError(String message) {
+                refining--;
+                player.play(t.audio);            // the live voice: close, but may differ slightly
+                ui.onState();
+            }
+        });
+    }
+
+    private String register(boolean toKorean) {
+        if (toKorean) return prefs.formal()
+                ? "Use polite, respectful Korean (존댓말, -습니다/-요 endings)."
+                : "Use friendly casual Korean (반말), as between close friends.";
+        return prefs.formal()
+                ? "Use polite, natural Persian, addressing the listener as «شما»."
+                : "Use warm colloquial Persian (محاوره‌ای), addressing the listener as «تو».";
+    }
+
+    private String context() {
+        StringBuilder b = new StringBuilder();
+        if (!prefs.glossary().isEmpty()) {
+            b.append("Names and terms to keep exactly (with their spellings): ").append(prefs.glossary()).append("\n");
+        }
+        if (!history.isEmpty()) {
+            b.append("Conversation so far (context only, do not translate):\n");
+            for (String h : history) b.append(h).append('\n');
+        }
+        return b.toString();
+    }
+
+    private void remember(Turns.Turn t) {
+        history.add((t.channel == Turns.KO ? "Persian speaker: " : "Korean speaker: ") + t.source + "  →  " + t.translation);
+        while (history.size() > 8) history.removeFirst();
+    }
+
+    /** Microphone audio since the last turn, without the silence around it (max 50 s). */
+    private byte[] takeHeard() {
+        byte[] all;
+        synchronized (heard) {
+            all = heard.toByteArray();
+            heard.reset();
+        }
+        return Pcm.trim(all, 3200, 4, 50 * 32000);
     }
 
     private void stopMic() {
@@ -277,6 +376,16 @@ final class Engine implements LiveSession.Listener {
                     } else {
                         loud = 0;
                         floor = rms < floor ? rms : floor * 0.95 + rms * 0.05;
+                    }
+                    if (!silence) {
+                        synchronized (heard) {
+                            if (heard.size() > 60 * 32000) {          // keep the last 30 s
+                                byte[] keep = heard.toByteArray();
+                                heard.reset();
+                                heard.write(keep, keep.length - 30 * 32000, 30 * 32000);
+                            }
+                            heard.write(buf, 0, n);
+                        }
                     }
                     if (mode != FROM_KO) ko.send(buf, n);    // to-Korean session hears Persian
                     if (mode != FROM_FA) fa.send(buf, n);

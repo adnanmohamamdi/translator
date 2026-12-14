@@ -23,6 +23,14 @@ final class Prefs {
     boolean showEnglish() { return sp.getBoolean("show_english", true); }
     void setShowEnglish(boolean v) { sp.edit().putBoolean("show_english", v).apply(); }
 
+    /** Re-translate each finished turn carefully (about 2 s slower, much more accurate). */
+    boolean accurate() { return sp.getBoolean("accurate", true); }
+    void setAccurate(boolean v) { sp.edit().putBoolean("accurate", v).apply(); }
+
+    /** Names and terms the translation must keep (people, places, subjects). */
+    String glossary() { return sp.getString("glossary", "").trim(); }
+    void setGlossary(String v) { sp.edit().putString("glossary", v.trim()).apply(); }
+
     /** How long a quiet period ends a speaker's turn. */
     int pauseMs() { return sp.getInt("pause_ms", 900); }
     void setPauseMs(int v) { sp.edit().putInt("pause_ms", v).apply(); }
