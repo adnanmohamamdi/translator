@@ -89,7 +89,12 @@ final class OnlineTranslator implements Conversation.Translator {
                 cb.onTranslation(Reply.OK, out);
             });
             // Without an email the daily allowance is small: keep it for the translations.
-            if (over[0] || !options.showEnglish() || options.email().isEmpty()) return;
+            if (over[0] || !options.showEnglish() || options.email().isEmpty()) {
+                main.post(() -> {
+                    if (!over[0]) cb.onDetails("", "");
+                });
+                return;
+            }
             String check = "";
             try {
                 check = all(out, to, "en");            // what the listener really gets, so mistakes show
