@@ -51,8 +51,8 @@ final class Prefs implements Conversation.Settings, Claude.Access, Gemini.Access
     void setEmail(String v) { sp.edit().putString("email", v.trim()).apply(); }
 
     static final int FREE = 0, GEMINI = 1, CLAUDE = 2;
-    int engine() { return sp.getInt("engine", sp.getBoolean("use_claude", false) ? CLAUDE : FREE); }
-    void setEngine(int v) { sp.edit().putInt("engine", v).apply(); }
+    int engine() { return sp.getInt("engine2", FREE); }
+    void setEngine(int v) { sp.edit().putInt("engine2", v).apply(); }
 
     @Override
     public String geminiKey() { return sp.getString("gemini_key", "").replaceAll("\\s+", ""); }
@@ -81,7 +81,4 @@ final class Prefs implements Conversation.Settings, Claude.Access, Gemini.Access
     public long pauseMs() { return sp.getInt("pause_ms4", 1200); }
     void setPauseMs(int v) { sp.edit().putInt("pause_ms4", v).apply(); }
 
-    /** The user chose to talk in turns without a key; don't ask at every tap. */
-    boolean turnsAccepted() { return sp.getBoolean("turns_ok", false); }
-    void setTurnsAccepted() { sp.edit().putBoolean("turns_ok", true).apply(); }
 }

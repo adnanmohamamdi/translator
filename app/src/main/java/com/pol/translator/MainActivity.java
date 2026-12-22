@@ -9,7 +9,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
-import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -34,7 +33,6 @@ import java.util.Collections;
 public class MainActivity extends Activity implements AudioConversation.Screen {
 
     private static final int REQ_MIC = 7;
-    private static final String KEY_PAGE = "https://aistudio.google.com/apikey";
 
     private Look ui;
     private Prefs prefs;
@@ -57,7 +55,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
     private Orb orb;
     private LinearLayout list, empty, live, face;
     private ScrollView scroll;
-    private TextView status, turnChip, banner, place, liveText, faName, koName, faceTop, faceBottom, faceKo, faceFa, faceAuto;
+    private TextView status, banner, place, liveText, faName, koName, faceTop, faceBottom, faceKo, faceFa, faceAuto;
     private View faButton, koButton;
     private boolean scrolling;
     private int pendingMode = -1;
@@ -83,7 +81,10 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
             banner.setText(m);
             banner.setVisibility(m.isEmpty() ? View.GONE : View.VISIBLE);
         };
-        online = new OnlineTranslator(prefs, phone, note);
+        online = new OnlineTranslator(prefs, phone, () -> {
+            android.net.ConnectivityManager net = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            return net != null && net.getActiveNetwork() != null;
+        }, note);
         gemini = new Gemini(prefs, online, note);
         translator = (fromPersian, text, system, user, cb) ->
                 (prefs.engine() == Prefs.CLAUDE ? claude : prefs.engine() == Prefs.GEMINI ? gemini : online)
@@ -184,7 +185,10 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         banner = ui.text("", 13, Look.WARN);
         banner.setPaddingRelative(ui.dp(20), 0, ui.dp(20), ui.dp(6));
         banner.setVisibility(View.GONE);
-        banner.setOnClickListener(v -> show(2));
+        banner.setOnClickListener(v -> {
+            if (OnlineTranslator.QUOTA.contentEquals(banner.getText())) askEmail();
+            else show(2);
+        });
         page.addView(banner);
 
         scroll = new ScrollView(this);
@@ -200,7 +204,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         TextView hello = ui.title("هر کدام به زبان خودتان حرف بزنید", 19);
         hello.setGravity(Gravity.CENTER);
         empty.addView(hello, ui.full(4));
-        TextView how = ui.text("دکمهٔ وسط را بزنید. حرف هر نفر که تمام شد، ترجمه‌اش خوانده می‌شود.", 14, Look.MUTED);
+        TextView how = ui.text("دکمهٔ وسط را بزنید و نوبتی حرف بزنید. برای عوض کردن نوبت، میکروفون فارسی یا 한국어 را بزنید.", 14, Look.MUTED);
         how.setGravity(Gravity.CENTER);
         how.setPaddingRelative(ui.dp(24), ui.dp(4), ui.dp(24), ui.dp(16));
         empty.addView(how);
@@ -218,13 +222,6 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         line.setGravity(Gravity.CENTER);
         status = ui.strong("", 14, Look.MUTED);
         line.addView(status);
-        turnChip = ui.strong("تعویض نوبت", 13, Look.TEXT);
-        turnChip.setPaddingRelative(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4));
-        turnChip.setBackground(Look.ripple(ui.round(0x1FF4EFE6, 14, 0)));
-        turnChip.setOnClickListener(v -> talk.flip());
-        LinearLayout.LayoutParams tp = ui.size(-2, -2);
-        tp.setMarginStart(ui.dp(10));
-        line.addView(turnChip, tp);
         page.addView(line, ui.full(4));
 
         LinearLayout dock = ui.row();
@@ -434,9 +431,9 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         TextView about = ui.text("", 13, Look.MUTED);
         LinearLayout google = ui.column(), free = ui.column(), paid = ui.column();
         String[] what = {
-                "کلید نمی‌خواهد. گوشی هر بار فقط به یک زبان گوش می‌دهد؛ برای جمله‌های کوتاه مناسب است.",
-                "هر دو زبان را هم‌زمان می‌شنود و حرف‌های طولانی را کامل ترجمه می‌کند. کلیدش رایگان است.",
-                "دقت بالا در متن؛ شنیدن با گوشی است. از اعتبار پولی حساب API شما کم می‌شود."};
+                "رایگان و بدون کلید. ترجمهٔ آنلاین، شنیدن و خواندن با خود گوشی.",
+                "اختیاری؛ کلید Gemini لازم دارد.",
+                "اختیاری؛ کلید و اعتبار پولی Claude API لازم دارد."};
         Runnable refresh = () -> {
             int e = prefs.engine();
             about.setText(what[e]);
@@ -444,7 +441,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
             google.setVisibility(e == Prefs.GEMINI ? View.VISIBLE : View.GONE);
             paid.setVisibility(e == Prefs.CLAUDE ? View.VISIBLE : View.GONE);
         };
-        engine.addView(choices(new String[]{"بدون کلید", "Gemini رایگان", "Claude"}, prefs.engine(), i -> {
+        engine.addView(choices(new String[]{"بدون کلید", "Gemini", "Claude"}, prefs.engine(), i -> {
             prefs.setEngine(i);
             pickEngine();
             refresh.run();
@@ -453,8 +450,6 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         engine.addView(about, ui.full(8));
         EditText gkey = secret("کلید Gemini", prefs.geminiKey());
         google.addView(gkey);
-        TextView get = link("گرفتن کلید رایگان، قدم به قدم", this::activate);
-        google.addView(get, ui.full(6));
         EditText email = ui.field("ایمیل شما (اختیاری)", prefs.email());
         email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         free.addView(email);
@@ -724,56 +719,26 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         banner.setVisibility(View.GONE);
     }
 
-    /** Getting the free key, which lets the app hear both languages at once. */
-    private void activate() {
-        sheet("گفتگوی خودکار دقیق", (box, d) -> {
-            box.addView(ui.text("گوشی به تنهایی هر لحظه فقط به یک زبان گوش می‌دهد و در گفتگوی خودکار اشتباه می‌کند. با کلید رایگان "
-                    + "Gemini، اپ هر دو زبان را هم‌زمان می‌شنود و حرف‌های طولانی را هم کامل ترجمه می‌کند. کارت بانکی لازم نیست.", 14, Look.MUTED), ui.full(4));
-            boolean have = !prefs.geminiKey().isEmpty();
-            LinearLayout.LayoutParams p = ui.size(-1, 54);
-            p.topMargin = ui.dp(16);
-            if (have) {
-                box.addView(ui.primary("با کلیدی که روی گوشی دارم فعال کن", () -> useKey(d, prefs.geminiKey())), p);
-            } else {
-                box.addView(ui.primary("۱. باز کردن صفحهٔ کلید", () -> {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(KEY_PAGE)));
-                    } catch (Exception e) {
-                        toast(KEY_PAGE);
-                    }
-                }), p);
-                box.addView(ui.text("در آن صفحه Create API key را بزنید و کلید را کپی کنید.", 13, Look.MUTED), ui.full(8));
-                TextView paste = ui.title("۲. چسباندن کلید کپی‌شده", 16);
-                paste.setGravity(Gravity.CENTER);
-                paste.setBackground(Look.ripple(ui.round(0x1FF4EFE6, 26, 0)));
-                paste.setOnClickListener(v -> {
-                    ClipboardManager c = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                    ClipData clip = c == null ? null : c.getPrimaryClip();
-                    CharSequence t = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).coerceToText(this);
-                    String k = t == null ? "" : t.toString().trim();
-                    if (k.length() < 25 || k.length() > 200 || k.matches("(?s).*\\s.*")) toast("کلیدی کپی نشده است؛ اول قدم ۱ را انجام دهید");
-                    else useKey(d, k);
-                });
-                box.addView(paste, p);
-            }
-            TextView skip = ui.strong("فعلاً بدون کلید، نوبتی گفتگو می‌کنیم", 14, Look.MUTED);
-            skip.setGravity(Gravity.CENTER);
-            skip.setPaddingRelative(0, ui.dp(16), 0, 0);
-            skip.setOnClickListener(v -> {
+    private void askEmail() {
+        sheet("سهمیهٔ بیشتر، رایگان", (box, d) -> {
+            box.addView(ui.text("سرویس ترجمه بدون ثبت‌نام روزی ۵ هزار نویسه می‌دهد و با یک ایمیل ۵۰ هزار. ایمیل همراه درخواست‌ها به MyMemory "
+                    + "فرستاده می‌شود. حساب یا رمز لازم نیست.", 14, Look.MUTED), ui.full(4));
+            EditText e = ui.field("ایمیل شما", prefs.email());
+            e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+            box.addView(e, ui.full(14));
+            LinearLayout.LayoutParams p = ui.size(-1, 52);
+            p.topMargin = ui.dp(12);
+            box.addView(ui.primary("ذخیره", () -> {
+                String m = e.getText().toString().trim();
+                if (!android.util.Patterns.EMAIL_ADDRESS.matcher(m).matches()) {
+                    toast("ایمیل درست نیست");
+                    return;
+                }
+                prefs.setEmail(m);
+                banner.setVisibility(View.GONE);
                 d.dismiss();
-                prefs.setTurnsAccepted();
-                tap(Conversation.AUTO);
-            });
-            box.addView(skip);
+            }), p);
         });
-    }
-
-    private void useKey(Dialog d, String key) {
-        d.dismiss();
-        prefs.setGeminiKey(key);
-        prefs.setEngine(Prefs.GEMINI);
-        recreate();
-        Toast.makeText(getApplicationContext(), "فعال شد؛ دکمهٔ وسط را بزنید و حرف بزنید", Toast.LENGTH_LONG).show();
     }
 
     // ---------------------------------------------------------------- actions
@@ -781,21 +746,16 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
     private boolean needKey() {
         if (prefs.engine() == Prefs.FREE || prefs.engine() == Prefs.CLAUDE && !prefs.claudeKey().isEmpty()
                 || prefs.engine() == Prefs.GEMINI && !prefs.geminiKey().isEmpty()) return false;
-        face.setVisibility(View.GONE);
-        if (prefs.engine() == Prefs.GEMINI) {
-            activate();
-        } else {
-            show(2);
-            toast("کلید Claude را وارد کنید یا موتور دیگری انتخاب کنید");
-        }
-        return true;
+        prefs.setEngine(Prefs.FREE);                 // an optional engine without its key: use the free one
+        pickEngine();
+        return false;
     }
 
     private void tap(int mode) {
         orb.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         if (needKey()) return;
-        if (mode == Conversation.AUTO && talk == byTurns && !talk.running() && !prefs.turnsAccepted()) {
-            activate();
+        if (mode != Conversation.AUTO && talk == byTurns && talk.running() && talk.mode() == Conversation.AUTO) {
+            byTurns.turnTo(mode == Conversation.FROM_FA);        // in the conversation, the side buttons give the turn
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -838,7 +798,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
             s = "در حال ترجمه…";
             o = Orb.WORKING;
         } else if (on) {
-            s = byEar.hearing() ? "می‌شنوم…" : auto && both ? "گوش می‌دهم  ·  듣고 있습니다" : fa ? "گوش می‌دهم: فارسی" : "듣고 있습니다: 한국어";
+            s = byEar.hearing() ? "می‌شنوم…" : auto && both ? "گوش می‌دهم  ·  듣고 있습니다" : fa ? "نوبت فارسی است؛ بفرمایید" : "한국어 차례입니다. 말씀하십시오";
             o = Orb.LISTENING;
         } else {
             s = "برای گفتگو بزنید";
@@ -846,9 +806,9 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         }
         status.setText(s);
         orb.state(o);
-        turnChip.setVisibility(auto && !both ? View.VISIBLE : View.GONE);
-        side(faButton, faName, Look.FA, on && m == Conversation.FROM_FA, "فارسی", "تمام شد");
-        side(koButton, koName, Look.KO, on && m == Conversation.FROM_KO, "한국어", "끝");
+        boolean turns = auto && !both && !talk.speaking();
+        side(faButton, faName, Look.FA, on && m == Conversation.FROM_FA || turns && fa, "فارسی", turns ? "نوبت شما" : "تمام شد");
+        side(koButton, koName, Look.KO, on && m == Conversation.FROM_KO || turns && !fa, "한국어", turns ? "말씀하세요" : "끝");
         if (!on) glow.set(0.45f, 0.45f);
         else if (auto && both) glow.set(0.85f, 0.85f);
         else glow.set(fa ? 1f : 0.2f, fa ? 0.2f : 1f);

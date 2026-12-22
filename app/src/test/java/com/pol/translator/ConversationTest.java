@@ -238,10 +238,20 @@ public class ConversationTest {
     }
 
     @Test
-    public void speechWithoutWordsTriesTheOtherLanguage() {
+    public void noiseNeverChangesWhoseTurnItIs() {
         c.start(Conversation.AUTO);
-        nothing(true);
-        pass(200);
+        for (int i = 0; i < 5; i++) {
+            nothing(true);
+            pass(200);
+            assertEquals("listen fa", did());
+        }
+        c.turnTo(false);
+        assertEquals("listen ko", did());
+        assertTrue(earsOpen);
+        hear("안녕하세요");
+        pass(900);
+        call().onTranslation(Reply.OK, "سلام");
+        c.turnTo(false);                         // the same person again, without waiting for the voice
         assertEquals("listen ko", did());
     }
 

@@ -105,12 +105,8 @@ public class AppTest {
         app = ins.startActivitySync(new Intent(ctx, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         SystemClock.sleep(1500);
         press("شروع یا توقف گفتگوی خودکار");
-        SystemClock.sleep(700);
-        shot("8-activate");
-        ins.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
-        prefs.setTurnsAccepted();
-        SystemClock.sleep(500);
-        press("شروع یا توقف گفتگوی خودکار");
+        SystemClock.sleep(300);
+        shot("8-turn");
         waitFor("안녕하십니까? 좋은 하루 되십시오.", 20000);
         waitFor("سلام، از دیدن شما خوشوقتم.", 40000);
         shot("9-turns");
@@ -176,7 +172,7 @@ public class AppTest {
         StringBuilder log = new StringBuilder();
         OnlineTranslator[] t = {null};
         Prefs prefs = new Prefs(ins.getTargetContext());
-        ins.runOnMainSync(() -> t[0] = new OnlineTranslator(prefs, new PhoneTranslator(prefs), m -> { }));
+        ins.runOnMainSync(() -> t[0] = new OnlineTranslator(prefs, new PhoneTranslator(prefs), () -> true, m -> { }));
         for (String[] s : say) {
             java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
             log.append(s[1]).append('\n');

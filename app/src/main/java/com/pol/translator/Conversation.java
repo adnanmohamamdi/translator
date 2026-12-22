@@ -180,6 +180,22 @@ final class Conversation implements Talk {
         ui.onState();
     }
 
+    /** Auto mode: it is this person's turn now, whoever was expected. */
+    void turnTo(boolean persian) {
+        if (!running || mode != AUTO) return;
+        if (talking() && expectPersian() != persian) endSpeech();
+        if (speaking) {
+            hush();
+            timer.cancel(next);
+        }
+        expectPersian = persian;
+        if (!talking() && queue.isEmpty() && !(listening && hearingPersian == persian)) {
+            stopEars();
+            listen();
+        }
+        ui.onState();
+    }
+
     /** Reads something aloud on request; listening goes on afterwards. */
     @Override public boolean replay(String text, boolean korean) {
         if (text.isEmpty()) return false;
@@ -312,7 +328,6 @@ final class Conversation implements Talk {
                 ui.onMessage("چند دقیقه کسی حرف نزد؛ گوش‌دادن متوقف شد.");
                 return;
             }
-            if (speech) expectPersian = !expectPersian;     // probably the other person's language
         }
         timer.in(150, relisten);
         ui.onState();
