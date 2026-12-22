@@ -63,7 +63,7 @@ public class AppTest {
         waitFor("سلام. از دیدارتان خوشوقتم.", 40000);
         waitFor("Hello. Nice to meet you.", 5000);
         shot("3-both");
-        assertTrue("sound is sent", requests.toString().contains("audio/wav"));
+        assertTrue("sound is sent", requests.toString().contains("inlineData"));
         press("حالت رو در رو");
         SystemClock.sleep(500);
         shot("4-face");
@@ -237,7 +237,7 @@ public class AppTest {
                 return;
             }
             requests.add(body);
-            boolean sound = body.contains("audio/wav");
+            boolean sound = body.contains("inlineData");
             // the second recording is the Korean speaker
             boolean fa = sound ? sounds++ == 0 : body.contains("Utterance (Persian)");
             String[] parts = fa
