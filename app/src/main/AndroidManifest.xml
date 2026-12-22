@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <queries>
+        <package android:name="com.google.android.apps.translate" />
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>

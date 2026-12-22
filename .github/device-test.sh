@@ -9,5 +9,6 @@ adb shell am instrument -w com.pol.translator.test/androidx.test.runner.AndroidJ
 mkdir -p screens
 adb pull /sdcard/Android/data/com.pol.translator/files/. screens/
 adb logcat -d > screens/logcat.txt
+python3 .github/online-check.py
 cp result.txt screens/
 grep -q "^OK (" result.txt

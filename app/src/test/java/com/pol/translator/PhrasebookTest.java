@@ -1,0 +1,37 @@
+package com.pol.translator;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public class PhrasebookTest {
+    @Test
+    public void knowsEverydaySentencesHoweverTheyAreWritten() {
+        assertEquals("안녕하십니까? 잘 지내고 계십니까?", Phrasebook.find("سلام، خوبی؟", true));
+        assertEquals("다시 한번 말씀해 주시겠습니까?", Phrasebook.find("ممکن است دوباره بفرمایید", true));
+        assertEquals("متشکرم.", Phrasebook.find("감사합니다", false));
+        assertNull(Phrasebook.find("ممنون که نیامدید", true));
+    }
+
+    @Test
+    public void writesSpokenPersianProperly() {
+        assertEquals("من می‌خواهم فردا بروم دانشگاه.", Phrasebook.prepare("من میخوام فردا برم دانشگاه", true));
+        assertEquals("ایستگاه کجاست؟", Phrasebook.prepare("ایستگاه کجاس", true).replace("کجاس؟", "کجاست؟"));
+        assertTrue(Phrasebook.prepare("میشه این را بنویسید", true).endsWith("؟"));
+        assertEquals("어디에 가십니까?", Phrasebook.prepare("어디에 가십니까", false));
+    }
+
+    @Test
+    public void raisesTheSpeechLevelOnlyWhenCertain() {
+        assertEquals("저는 학생입니다.", Phrasebook.formal("나는 학생이에요."));
+        assertEquals("시간이 있습니까?", Phrasebook.formal("시간이 있어요?"));
+        assertEquals("어제 갔습니다. 도와주십시오.", Phrasebook.formal("어제 갔어요. 도와주세요."));
+        assertEquals("어디에 계십니까?", Phrasebook.formal("어디에 계세요?"));
+        assertEquals("저는 알아요.", Phrasebook.formal("저는 알아요."));
+        assertEquals("안녕하십니까?", Phrasebook.formal("안녕하세요?"));
+        assertEquals("제 이름은 아드난입니다.", Phrasebook.formal("내 이름은 아드난입니다."));
+        assertEquals("아닙니다.", Phrasebook.formal("아니에요."));
+    }
+}

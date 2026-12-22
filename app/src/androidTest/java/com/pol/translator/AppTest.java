@@ -47,6 +47,7 @@ public class AppTest {
         PhoneEars.only = new ComponentName(ins.getContext().getPackageName(), FakeEarsService.class.getName());
         Claude.base = "http://127.0.0.1:" + serve();
         new Prefs(ctx).setClaudeKey("sk-ant-test");
+        new Prefs(ctx).setUsesClaude(true);
 
         app = ins.startActivitySync(new Intent(ctx, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         SystemClock.sleep(2500);
@@ -67,13 +68,56 @@ public class AppTest {
         shot("5-typed");
         click("تنظیمات");
         SystemClock.sleep(500);
-        click("🔍 بررسی کلید، تشخیص گفتار و صدای گوشی");
+        click("🔍 بررسی ترجمه، تشخیص گفتار و صدای گوشی");
         SystemClock.sleep(2000);
         shot("6-settings");
-        View check = find(app.getWindow().getDecorView(), "🔍 بررسی کلید، تشخیص گفتار و صدای گوشی");
+        View check = find(app.getWindow().getDecorView(), "🔍 بررسی ترجمه، تشخیص گفتار و صدای گوشی");
         ins.runOnMainSync(() -> ((View) check.getParent().getParent()).scrollBy(0, 5000));
         SystemClock.sleep(500);
         shot("7-settings-end");
+    }
+
+    /** The real translator on the phone; its output is kept to be read by a person. */
+    @Test
+    public void phoneTranslator() throws Exception {
+        String[][] say = {
+                {"fa", "سلام خوبی"}, {"fa", "من فردا ساعت ده با استاد جلسه دارم"}, {"fa", "میشه لطفا این فرم رو امضا کنید"},
+                {"fa", "آب گرم اتاقم قطع شده لطفا کسی رو بفرستید"}, {"fa", "من به این دارو حساسیت دارم"},
+                {"fa", "میخوام ویزامو تمدید کنم چه مدارکی لازمه"}, {"fa", "نتایج شبیه سازی رو تا جمعه براتون میفرستم"},
+                {"fa", "این غذا گوشت خوک داره"}, {"fa", "ببخشید دیر کردم اتوبوس تاخیر داشت"}, {"fa", "کارت اقامتم کی آماده میشه"},
+                {"ko", "안녕하세요"}, {"ko", "내일 회의는 오후 세 시로 변경되었습니다"}, {"ko", "보고서를 금요일까지 제출해 주세요"},
+                {"ko", "여권하고 외국인등록증을 보여 주세요"}, {"ko", "이 약은 하루 세 번 식후에 드세요"},
+                {"ko", "기숙사비는 다음 주까지 내셔야 합니다"}, {"ko", "교수님은 지금 자리에 안 계세요"},
+                {"ko", "논문은 잘 되어 가고 있어요"}, {"ko", "현금으로 하시겠어요 카드로 하시겠어요"},
+        };
+        StringBuilder log = new StringBuilder();
+        PhoneTranslator[] t = {null};
+        Prefs prefs = new Prefs(ins.getTargetContext());
+        ins.runOnMainSync(() -> t[0] = new PhoneTranslator(prefs, m -> { }));
+        for (String[] s : say) {
+            java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            log.append(s[1]).append('\n');
+            long t0 = SystemClock.elapsedRealtime();
+            ins.runOnMainSync(() -> t[0].translate(s[0].equals("fa"), s[1], "", "", new Conversation.Translator.Callback() {
+                @Override public void onProgress(String x) { }
+                @Override public void onTranslation(int status, String x) {
+                    log.append("   → ").append(x).append("  [").append(SystemClock.elapsedRealtime() - t0).append(" ms]\n");
+                }
+                @Override public void onDetails(String en, String c) {
+                    log.append("   = ").append(en).append('\n');
+                    done.countDown();
+                }
+                @Override public void onError(String m) {
+                    log.append("   ✗ ").append(m).append('\n');
+                    done.countDown();
+                }
+            }));
+            assertTrue(s[1], done.await(120, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        try (FileOutputStream o = new FileOutputStream(new File(ins.getTargetContext().getExternalFilesDir(null), "translations.txt"))) {
+            o.write(log.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        assertTrue(log.toString(), !log.toString().contains("✗"));
     }
 
     private int serve() throws Exception {

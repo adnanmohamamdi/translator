@@ -4,7 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /** User settings, saved on the phone. */
-final class Prefs implements Conversation.Settings, Claude.Access {
+final class Prefs implements Conversation.Settings, Claude.Access, PhoneTranslator.Tone {
     private final SharedPreferences sp;
 
     Prefs(Context c) {
@@ -40,7 +40,12 @@ final class Prefs implements Conversation.Settings, Claude.Access {
         return out;
     }
 
-    int tone() { return sp.getInt("tone", Scenarios.TOP); }
+    /** false: the phone's own free translator, no key needed */
+    boolean usesClaude() { return sp.getBoolean("use_claude", false); }
+    void setUsesClaude(boolean v) { sp.edit().putBoolean("use_claude", v).apply(); }
+
+    @Override
+    public int tone() { return sp.getInt("tone", Scenarios.TOP); }
     void setTone(int v) { sp.edit().putInt("tone", v).apply(); }
 
     int scenario() { return Math.min(sp.getInt("scenario", 0), Scenarios.ALL.length - 1); }
@@ -59,6 +64,6 @@ final class Prefs implements Conversation.Settings, Claude.Access {
 
     /** Extra wait after the speaker pauses, in case they continue. */
     @Override
-    public long pauseMs() { return sp.getInt("pause_ms2", 900); }
-    void setPauseMs(int v) { sp.edit().putInt("pause_ms2", v).apply(); }
+    public long pauseMs() { return sp.getInt("pause_ms3", 1500); }
+    void setPauseMs(int v) { sp.edit().putInt("pause_ms3", v).apply(); }
 }

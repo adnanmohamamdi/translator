@@ -41,6 +41,9 @@ public class MainActivity extends Activity implements Conversation.Screen {
 
     private Prefs prefs;
     private Claude claude;
+    private PhoneTranslator phone;
+    private Conversation.Translator translator;
+    private TextView banner;
     private Conversation engine;
     private PhoneEars ears;
     private PhoneVoice voice;
@@ -71,7 +74,13 @@ public class MainActivity extends Activity implements Conversation.Screen {
         voice = new PhoneVoice(this);
         ears = new PhoneEars(this, prefs::hints, v -> level.push(v));
         Handler clock = new Handler(Looper.getMainLooper());
-        engine = new Conversation(ears, voice, claude, new Conversation.Timer() {
+        phone = new PhoneTranslator(prefs, m -> {
+            banner.setText(m);
+            banner.setVisibility(m.isEmpty() ? View.GONE : View.VISIBLE);
+        });
+        translator = (fromPersian, text, system, user, cb) ->
+                (prefs.usesClaude() ? claude : phone).translate(fromPersian, text, system, user, cb);
+        engine = new Conversation(ears, voice, translator, new Conversation.Timer() {
             @Override
             public void in(long ms, Runnable r) {
                 clock.postDelayed(r, ms);
@@ -114,7 +123,8 @@ public class MainActivity extends Activity implements Conversation.Screen {
         root.addView(app);
         root.addView(buildFace());
         setContentView(root);
-        show(prefs.claudeKey().isEmpty() ? 2 : 0);
+        show(0);
+        if (!prefs.usesClaude()) phone.prepare();
         onState();
     }
 
@@ -134,6 +144,11 @@ public class MainActivity extends Activity implements Conversation.Screen {
         faceBtn.setOnClickListener(v -> face.setVisibility(View.VISIBLE));
         top.addView(faceBtn, gap());
         page.addView(top);
+
+        banner = text("", 13, FA1);
+        banner.setVisibility(View.GONE);
+        banner.setOnClickListener(v -> phone.prepare());
+        page.addView(banner, spaced());
 
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
@@ -278,7 +293,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
             out.setText("…");
             en.setText("");
             if (typing != null) typing.run();
-            typing = claude.translate(prefs.system(persian), Prompts.user(Collections.emptyList(), t, "", persian),
+            typing = translator.translate(persian, t, prefs.system(persian), Prompts.user(Collections.emptyList(), t, "", persian),
                     new Answer() {
                         @Override
                         public void onProgress(String translation) {
@@ -310,10 +325,25 @@ public class MainActivity extends Activity implements Conversation.Screen {
         LinearLayout page = column();
         page.setPadding(dp(14), dp(8), dp(14), dp(14));
 
-        page.addView(text("کلید Claude API (از console.anthropic.com)", 14, MUTED));
+        LinearLayout paid = column();
+        paid.setVisibility(prefs.usesClaude() ? View.VISIBLE : View.GONE);
+        TextView who2 = chip("");
+        Runnable engineLabel = () -> who2.setText(prefs.usesClaude() ? "موتور ترجمه: Claude (کلید و اعتبار API لازم دارد)"
+                : "موتور ترجمه: مترجم گوگل روی گوشی — رایگان، بدون کلید");
+        engineLabel.run();
+        who2.setOnClickListener(v -> {
+            engine.stop();
+            prefs.setUsesClaude(!prefs.usesClaude());
+            engineLabel.run();
+            paid.setVisibility(prefs.usesClaude() ? View.VISIBLE : View.GONE);
+            if (!prefs.usesClaude()) phone.prepare();
+        });
+        page.addView(who2, spaced());
+        paid.addView(text("کلید Claude API (از console.anthropic.com)", 14, MUTED));
         EditText key = field("sk-ant-…", prefs.claudeKey());
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        page.addView(key, spaced());
+        paid.addView(key, spaced());
+        page.addView(paid);
         page.addView(text("نام‌ها و اصطلاحات (اختیاری) — مثلاً: عدنان = 아드난، ماخ = 마하", 14, MUTED));
         EditText terms = field("نام افراد، مکان‌ها، اصطلاحات رشته…", prefs.glossary());
         page.addView(terms, spaced());
@@ -341,40 +371,40 @@ public class MainActivity extends Activity implements Conversation.Screen {
             prefs.setQuality((prefs.quality() + 1) % 3);
             qualityLabel.run();
         });
-        page.addView(quality, spaced());
+        paid.addView(quality, spaced());
         page.addView(toggle("خواندن ترجمه با صدای گوشی", prefs.autoSpeak(), prefs::setAutoSpeak), spaced());
         page.addView(toggle("نمایش انگلیسی برای کنترل", prefs.showEnglish(), prefs::setShowEnglish), spaced());
 
         TextView pause = chip("");
         Runnable label = () -> pause.setText("صبر بعد از مکث گوینده: "
-                + (prefs.pauseMs() == 500 ? "کوتاه (سریع‌تر)" : prefs.pauseMs() == 900 ? "متوسط" : "بلند (کمتر قطع می‌کند)"));
+                + (prefs.pauseMs() == 900 ? "کوتاه (سریع‌تر)" : prefs.pauseMs() == 1500 ? "متوسط" : "بلند (برای مکث‌های طولانی)"));
         label.run();
         pause.setOnClickListener(v -> {
-            prefs.setPauseMs(prefs.pauseMs() == 500 ? 900 : prefs.pauseMs() == 900 ? 1600 : 500);
+            prefs.setPauseMs(prefs.pauseMs() == 900 ? 1500 : prefs.pauseMs() == 1500 ? 2500 : 900);
             label.run();
         });
         page.addView(pause, spaced());
 
-        TextView check = chip("🔍 بررسی کلید، تشخیص گفتار و صدای گوشی");
+        TextView check = chip("🔍 بررسی ترجمه، تشخیص گفتار و صدای گوشی");
         TextView report = text("", 13, MUTED);
         check.setOnClickListener(v -> {
             prefs.setClaudeKey(key.getText().toString());
-            String phone = "شنیدن: " + ears.describe()
+            String state = "شنیدن: " + ears.describe()
                     + "\nصدای کره‌ای: " + (voice.has(true) ? "✓" : "✗ نصب نیست؛ دکمهٔ زیر را بزنید")
                     + "\nصدای فارسی: " + (voice.has(false) ? "✓" : "✗ نصب نیست؛ ترجمهٔ فارسی فقط نوشته می‌شود");
-            report.setText(phone + "\nClaude: …");
+            report.setText(state + "\nترجمه: …");
             long t0 = System.currentTimeMillis();
-            claude.translate(prefs.system(true), Prompts.user(Collections.emptyList(), "سلام وقت بخیر", "", true),
+            translator.translate(true, "جلسه فردا ساعت ده است", prefs.system(true), Prompts.user(Collections.emptyList(), "جلسه فردا ساعت ده است", "", true),
                     new Answer() {
                         @Override
                         public void onTranslation(int status, String translation) {
-                            report.setText(phone + "\nClaude: ✓ " + translation + "  ("
+                            report.setText(state + "\nترجمه: ✓ " + translation + "  ("
                                     + (System.currentTimeMillis() - t0) / 100 / 10.0 + " ثانیه)");
                         }
 
                         @Override
                         public void onError(String m) {
-                            report.setText(phone + "\nClaude: ✗ " + m);
+                            report.setText(state + "\nترجمه: ✗ " + m);
                         }
                     });
         });
@@ -401,7 +431,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
         });
         page.addView(forget, spaced());
         page.addView(text("شنیدن با سرویس گفتار رایگان گوشی (Google) و خواندن با صدای گوشی انجام می‌شود؛ "
-                + "فقط ترجمه با Claude است و هزینه‌اش از حساب Anthropic شما کم می‌شود.", 13, MUTED), spaced());
+                + "ترجمهٔ رایگان با مترجم گوگل روی خود گوشی است (Translated by Google). اگر Claude را انتخاب کنید، هزینه‌اش از حساب API شما کم می‌شود.", 13, MUTED), spaced());
         s.addView(page);
         return s;
     }
@@ -442,7 +472,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
     // ---------------------------------------------------------------- actions
 
     private boolean needKey() {
-        if (!prefs.claudeKey().isEmpty()) return false;
+        if (!prefs.usesClaude() || !prefs.claudeKey().isEmpty()) return false;
         face.setVisibility(View.GONE);
         show(2);
         toast("اول کلید Claude را وارد کنید");
@@ -460,7 +490,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
             if (mode == Conversation.AUTO) engine.stop();
             else engine.finish();
         } else {
-            claude.warmUp();
+            if (prefs.usesClaude()) claude.warmUp();
             engine.start(mode);                      // switching language is immediate
         }
     }
@@ -558,6 +588,9 @@ public class MainActivity extends Activity implements Conversation.Screen {
         copy.setOnClickListener(v -> copy(t.translation));
         actions.addView(play, gap());
         actions.addView(copy, gap());
+        TextView google = chip("G ترجمهٔ آنلاین");
+        google.setOnClickListener(v -> openGoogle(t.shownSource()));
+        actions.addView(google, gap());
         card.addView(actions);
         t.view = new TextView[]{src, dst, en};
         list.addView(card, list.indexOfChild(live), spaced());
@@ -608,6 +641,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
     protected void onDestroy() {
         engine.stop();
         voice.close();
+        phone.close();
         super.onDestroy();
     }
 
@@ -702,6 +736,17 @@ public class MainActivity extends Activity implements Conversation.Screen {
 
     private static Drawable ripple(Drawable d) {
         return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), d, null);
+    }
+
+    /** The Google Translate app (online quality) with this sentence. */
+    private void openGoogle(String s) {
+        try {
+            startActivity(new Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain")
+                    .setPackage("com.google.android.apps.translate")
+                    .putExtra(Intent.EXTRA_PROCESS_TEXT, s).putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true));
+        } catch (Exception e) {
+            toast("برنامهٔ Google Translate نصب نیست");
+        }
     }
 
     private void copy(String s) {

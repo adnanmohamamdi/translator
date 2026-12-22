@@ -27,7 +27,8 @@ final class Conversation {
     }
 
     interface Translator {
-        Runnable translate(String system, String user, Callback cb);      // returns "cancel"
+        /** @return "cancel" */
+        Runnable translate(boolean fromPersian, String text, String system, String user, Callback cb);
 
         interface Callback {
             void onProgress(String translation);
@@ -320,7 +321,7 @@ final class Conversation {
         t.ready = t.failed = false;
         t.corrected = t.english = t.error = "";
         final int id = ++t.request;
-        t.cancel = translator.translate(settings.system(t.persian),
+        t.cancel = translator.translate(t.persian, t.source, settings.system(t.persian),
                 Prompts.user(history, t.source, t.alternatives, t.persian), new Translator.Callback() {
                     @Override
                     public void onProgress(String translation) {
@@ -379,7 +380,10 @@ final class Conversation {
             }
             if (!h.ready && !h.failed) return;         // its translation is on the way
             queue.poll();
-            if (h.failed) continue;
+            if (h.failed) {
+                if (mode == AUTO && queue.isEmpty()) expectPersian = h.persian;      // the same person tries again
+                continue;
+            }
             if (h.status != Reply.OK) {
                 // Unclear: the same person repeats. Wrong language: it was the other person (already expected).
                 if (mode == AUTO && queue.isEmpty()) expectPersian = (h.status == Reply.UNCLEAR) == h.persian;

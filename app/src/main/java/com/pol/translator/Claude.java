@@ -59,7 +59,7 @@ final class Claude implements Conversation.Translator {
     }
 
     @Override
-    public Runnable translate(String system, String user, Conversation.Translator.Callback cb) {
+    public Runnable translate(boolean fromPersian, String text, String system, String user, Conversation.Translator.Callback cb) {
         Job j = new Job(access.claudeKey(), system, user, cb);
         if (j.key.isEmpty()) main.post(() -> j.fail("کلید Claude در تنظیمات وارد نشده است"));
         else j.send(MODELS[access.quality()]);

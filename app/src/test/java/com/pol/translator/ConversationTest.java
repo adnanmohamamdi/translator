@@ -88,7 +88,7 @@ public class ConversationTest {
                 return true;
             }
             @Override public void stop() { log.add("hush"); }
-        }, (system, user, cb) -> {
+        }, (fromPersian, text, system, user, cb) -> {
             asked.add(user);
             calls.add(cb);
             return () -> { };
@@ -204,7 +204,7 @@ public class ConversationTest {
         hear("سلام");
         pass(900);
         call().onError("x");
-        assertEquals("listen ko", did());
+        assertEquals("the same person tries again", "listen fa", did());
         assertTrue(last.failed);
         c.retry(last);
         call().onTranslation(Reply.OK, "안녕하십니까");
