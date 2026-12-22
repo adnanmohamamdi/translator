@@ -4,7 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /** User settings, saved on the phone. */
-final class Prefs implements Conversation.Settings, Claude.Access, Gemini.Access, OnlineTranslator.Options {
+final class Prefs implements Conversation.Settings, Claude.Access, Gemini.Access, OnlineTranslator.Options, AudioConversation.Settings {
     private final SharedPreferences sp;
 
     Prefs(Context c) {
@@ -27,6 +27,11 @@ final class Prefs implements Conversation.Settings, Claude.Access, Gemini.Access
     @Override
     public String system(boolean fromPersian) {
         return Prompts.system(fromPersian, tone(), current(), glossary(), true);
+    }
+
+    @Override
+    public String audioSystem(int mode) {
+        return Prompts.audio(mode, current(), glossary());
     }
 
     /** Words the recognizer should expect. */
@@ -54,8 +59,7 @@ final class Prefs implements Conversation.Settings, Claude.Access, Gemini.Access
     void setGeminiKey(String v) { sp.edit().putString("gemini_key", v.trim()).apply(); }
 
     @Override
-    public int tone() { return sp.getInt("tone", Scenarios.TOP); }
-    void setTone(int v) { sp.edit().putInt("tone", v).apply(); }
+    public int tone() { return Scenarios.TOP; }
 
     int scenario() { return Math.min(sp.getInt("scenario", 0), Scenarios.ALL.length - 1); }
     void setScenario(int v) { sp.edit().putInt("scenario", v).apply(); }
@@ -76,4 +80,8 @@ final class Prefs implements Conversation.Settings, Claude.Access, Gemini.Access
     @Override
     public long pauseMs() { return sp.getInt("pause_ms4", 1200); }
     void setPauseMs(int v) { sp.edit().putInt("pause_ms4", v).apply(); }
+
+    /** The user chose to talk in turns without a key; don't ask at every tap. */
+    boolean turnsAccepted() { return sp.getBoolean("turns_ok", false); }
+    void setTurnsAccepted() { sp.edit().putBoolean("turns_ok", true).apply(); }
 }

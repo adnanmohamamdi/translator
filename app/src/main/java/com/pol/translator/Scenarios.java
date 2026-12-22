@@ -6,19 +6,10 @@ package com.pol.translator;
  */
 final class Scenarios {
 
-    /** Speech levels offered in settings. */
-    static final int TOP = 0, POLITE = 1, FRIENDLY = 2;
-    static final String[] TONE_NAMES = {
-            "بالاترین احترام (하십시오체 + کلمات احترام)", "محترمانهٔ معمولی (해요체)", "دوستانه (반말)"};
+    /** The app has one speech level: the most respectful one, in both languages. */
+    static final int TOP = 0;
 
     static String koreanRule(int tone) {
-        if (tone == FRIENDLY) {
-            return "Korean speech level: friendly casual 반말 (해체), as between close friends of the same age.";
-        }
-        if (tone == POLITE) {
-            return "Korean speech level: polite 해요체 (-아요/-어요 endings) with subject honorific -(으)시- for the listener; "
-                    + "never 반말.";
-        }
         return "Korean speech level: the HIGHEST formal honorific level, 하십시오체. Statements end in -(스)ㅂ니다, "
                 + "questions in -(스)ㅂ니까, requests in -(으)십시오, -아/어 주십시오 or -아/어 주시겠습니까, suggestions in "
                 + "-(으)시지요. Never use 해요체, 반말 or 해라체. Use subject honorifics -(으)시- for the listener and any "
@@ -28,11 +19,10 @@ final class Scenarios {
     }
 
     static String persianRule(int tone) {
-        if (tone == FRIENDLY) {
-            return "Persian: warm colloquial everyday Persian (محاوره‌ای و خودمانی), addressing the listener as «تو».";
-        }
-        return "Persian: polite, respectful Persian, addressing the listener as «شما», with respectful verbs where natural "
-                + "(بفرمایید، تشریف بیاورید، میل کنید، فرمودید) — natural, not stiff.";
+        return "Persian: formal, very polite, standard written-style Persian (فارسی رسمی و مؤدبانه), addressing the listener as "
+                + "«شما» with plural verbs and respectful verbs (بفرمایید، تشریف بیاورید، میل بفرمایید، فرمودید، مطلع هستید). "
+                + "Never colloquial or broken forms: write می‌خواهم not می‌خوام, است not ه, را not رو, آن not اون, خانه not خونه, "
+                + "می‌شود not میشه. This holds even if the speaker was casual.";
     }
 
     static final class Scenario {

@@ -154,6 +154,49 @@ final class Phrasebook {
         return out;
     }
 
+    private static final String VERBS = "است|هستم|هستید|هستیم|هستند|نیست|نیستم|دارم|دارید|داریم|دارند|دارد|ندارم|ندارد|کردم|کردیم|کردید|"
+            + "کردند|شد|شدم|شده|کنید|کنم|بودم|بود|بودیم|بودند|رفتم|رفتیم|آمدم|آمدیم|گفتم|گفتند|گفت|می\\S*(م|ید|یم|ند|د)";
+    private static final String GOES_ON = "که|و|ولی|اما|تا|چون|اگر|یا|بود|شد|باشد|است|نیست|می\\S*|نمی\\S*|بودم|بودند|را|رو";
+
+    /**
+     * Puts full stops into long speech, which recognizers deliver without any; translators mix the sentences up
+     * otherwise. Only at places that are almost certainly ends of sentences.
+     */
+    static String sentences(String text, boolean persian) {
+        if (text.length() < 45 || text.matches(".*[.؟?!].+")) return text;
+        if (!persian) {
+            StringBuilder b = new StringBuilder();
+            for (String w : text.split("\\s+")) {
+                if (b.length() > 0) b.append(' ');
+                b.append(w);
+                if (w.length() < 2) continue;
+                char before = w.charAt(Math.max(0, w.length() - 3));
+                boolean formalEnd = w.length() > 2 && before >= 0xAC00 && before <= 0xD7A3 && (before - 0xAC00) % 28 == 17;   // …ㅂ
+                if (formalEnd && w.endsWith("니까") || w.matches(".*(나요|가요|까요|래요|실까요)")) b.append('?');
+                else if (formalEnd && w.endsWith("니다") || w.matches(".*(어요|아요|해요|에요|예요|세요|네요|군요|거든요|십시오|데요|죠|게요|워요|와요|려요)")) b.append('.');
+            }
+            return b.toString();
+        }
+        StringBuilder b = new StringBuilder();
+        String[] w = text.split("\\s+");
+        int since = 0;
+        boolean dependent = false;
+        for (int i = 0; i < w.length; i++) {
+            if (b.length() > 0) b.append(' ');
+            b.append(w[i]);
+            since++;
+            if (w[i].matches("که|اگر|اگه|وقتی|چون")) dependent = true;
+            boolean verb = w[i].matches(VERBS);
+            if (verb && since >= 4 && !dependent && i + 1 < w.length && !w[i + 1].matches(GOES_ON)) {
+                b.append('.');
+                since = 0;
+            } else if (verb && dependent) {
+                dependent = false;                       // the next verb ends the sentence
+            }
+        }
+        return b.toString();
+    }
+
     // ---------------------------------------------------------------- Korean speech level
 
     /** Turns polite 해요체 endings into 하십시오체, only where that is certain. */

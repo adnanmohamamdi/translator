@@ -8,7 +8,7 @@ import java.util.List;
  * Pure Java: the phone's ears, voice, clock and the translator are passed in, so it is unit-tested.
  * Every call and callback happens on one thread.
  */
-final class Conversation {
+final class Conversation implements Talk {
 
     static final int AUTO = 0, FROM_FA = 1, FROM_KO = 2;
     /** Long speech is translated in parts of about this many characters, read aloud when it is over. */
@@ -65,7 +65,7 @@ final class Conversation {
         String source = "", alternatives = "", corrected = "", translation = "", english = "", error = "";
         int status = Reply.OK;
         boolean ready, failed;
-        Object view;
+        Object view, data;
         private boolean closed, remembered;
         private int request;
         private String requestedFor = "";
@@ -112,17 +112,17 @@ final class Conversation {
         this.ui = ui;
     }
 
-    boolean running() { return running; }
-    int mode() { return mode; }
-    boolean listening() { return listening; }
-    boolean speaking() { return speaking; }
-    boolean translating() { return !queue.isEmpty(); }
-    boolean expectPersian() { return turn != null ? turn.persian : goingOn ? goingOnPersian : expectPersian; }
+    @Override public boolean running() { return running; }
+    @Override public int mode() { return mode; }
+    @Override public boolean listening() { return listening; }
+    @Override public boolean speaking() { return speaking; }
+    @Override public boolean translating() { return !queue.isEmpty(); }
+    @Override public boolean expectPersian() { return turn != null ? turn.persian : goingOn ? goingOnPersian : expectPersian; }
     private boolean talking() { return turn != null || goingOn; }
 
     // ---------------------------------------------------------------- control
 
-    void start(int newMode) {
+    @Override public void start(int newMode) {
         halt();
         mode = newMode;
         running = true;
@@ -131,7 +131,7 @@ final class Conversation {
         ui.onState();
     }
 
-    void stop() {
+    @Override public void stop() {
         halt();
         ui.onState();
     }
@@ -157,7 +157,7 @@ final class Conversation {
     }
 
     /** The speaker tapped "done". */
-    void finish() {
+    @Override public void finish() {
         if (!running) return;
         if (listening) {
             finishing = true;
@@ -171,7 +171,7 @@ final class Conversation {
     }
 
     /** Auto mode: the other person is going to speak. */
-    void flip() {
+    @Override public void flip() {
         expectPersian = !expectPersian;
         if (running && !talking() && !speaking && queue.isEmpty()) {
             stopEars();
@@ -181,7 +181,7 @@ final class Conversation {
     }
 
     /** Reads something aloud on request; listening goes on afterwards. */
-    boolean replay(String text, boolean korean) {
+    @Override public boolean replay(String text, boolean korean) {
         if (text.isEmpty()) return false;
         boolean ok = say(text, korean);
         if (!ok) pump();
@@ -189,12 +189,12 @@ final class Conversation {
         return ok;
     }
 
-    void retry(Turn t) {
+    @Override public void retry(Turn t) {
         t.requestedFor = "";
         translate(t);
     }
 
-    void forget() {
+    @Override public void forget() {
         stop();
         history.clear();
     }

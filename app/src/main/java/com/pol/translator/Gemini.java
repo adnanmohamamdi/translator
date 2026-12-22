@@ -21,7 +21,7 @@ import okio.BufferedSource;
  * Gemini with a free key. Flash-Lite answers at once and has by far the largest free allowance;
  * when it is used up or fails, the next model and then the keyless translator take over.
  */
-final class Gemini implements Conversation.Translator {
+final class Gemini implements Conversation.Translator, AudioConversation.Interpreter {
 
     interface Access {
         String geminiKey();
@@ -36,6 +36,9 @@ final class Gemini implements Conversation.Translator {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final OkHttpClient http = new OkHttpClient.Builder().connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS).callTimeout(15, TimeUnit.SECONDS).build();
+
+    private final OkHttpClient slow = http.newBuilder().readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build();
 
     Gemini(Access access, Conversation.Translator fallback, PhoneTranslator.Status status) {
         this.access = access;
@@ -61,6 +64,145 @@ final class Gemini implements Conversation.Translator {
         Job j = new Job(fromPersian, text, system, user, cb);
         j.send(0);
         return j::cancel;
+    }
+
+    @Override
+    public Runnable listen(byte[] pcm, String system, String context, AudioConversation.Interpreter.Callback cb) {
+        Listening l = new Listening(pcm, system, context, cb);
+        l.send();
+        return l::cancel;
+    }
+
+    /** One recording: transcript and translation, streamed. */
+    private final class Listening implements okhttp3.Callback {
+        final byte[] pcm;
+        final String system, context;
+        final AudioConversation.Interpreter.Callback cb;
+        volatile boolean over;
+        private volatile Call call;
+        private int tries;
+
+        Listening(byte[] pcm, String system, String context, AudioConversation.Interpreter.Callback cb) {
+            this.pcm = pcm;
+            this.system = system;
+            this.context = context;
+            this.cb = cb;
+        }
+
+        void cancel() {
+            over = true;
+            Call c = call;
+            if (c != null) c.cancel();
+        }
+
+        void send() {
+            if (over) return;
+            try {
+                String wav = android.util.Base64.encodeToString(Segmenter.wav(pcm), android.util.Base64.NO_WRAP);
+                // A long part has more to keep apart: let the model think a little.
+                String thinking = pcm.length > 6 * 32000 ? "low" : "minimal";
+                String ask = (context.isEmpty() ? "" : "Conversation so far (context only, do not translate):\n" + context + "\n")
+                        + "The recording:";
+                JSONArray parts = part(ask).put(new JSONObject().put("inlineData",
+                        new JSONObject().put("mimeType", "audio/wav").put("data", wav)));
+                JSONObject body = new JSONObject()
+                        .put("systemInstruction", new JSONObject().put("parts", part(system)))
+                        .put("contents", new JSONArray().put(new JSONObject().put("role", "user").put("parts", parts)))
+                        .put("generationConfig", new JSONObject()
+                                .put("thinkingConfig", new JSONObject().put("thinkingLevel", thinking)));
+                call = slow.newCall(request(MODELS[tries % MODELS.length], body));
+                call.enqueue(this);
+            } catch (Exception e) {
+                main.post(() -> fail("کلید Gemini درست نیست؛ آن را در تنظیمات بررسی کنید"));
+            }
+        }
+
+        private void fail(String m) {
+            if (over) return;
+            over = true;
+            cb.onError(m);
+        }
+
+        /** The other model at once, then both again after a moment. */
+        private void again(String m) {
+            main.post(() -> {
+                if (over) return;
+                if (++tries >= 4) fail(m);
+                else main.postDelayed(this::send, tries == 1 ? 0 : 1500L * tries);
+            });
+        }
+
+        @Override
+        public void onFailure(Call c, IOException e) {
+            if (!over) again("اینترنت وصل نیست یا Gemini پاسخ نمی‌دهد");
+        }
+
+        @Override
+        public void onResponse(Call c, Response res) {
+            StringBuilder all = new StringBuilder();
+            try (Response r = res) {
+                if (!r.isSuccessful()) {
+                    String body = r.body() == null ? "" : r.body().string().toLowerCase(java.util.Locale.ROOT);
+                    if (badKey(r.code(), body)) main.post(() -> fail("کلید Gemini پذیرفته نشد؛ آن را در تنظیمات بررسی کنید"));
+                    else again(r.code() == 429 ? "سهمیهٔ رایگان Gemini فعلاً پر است؛ کمی صبر کنید" : "خطای Gemini (" + r.code() + ")");
+                    return;
+                }
+                BufferedSource in = r.body().source();
+                String line;
+                while (!over && (line = in.readUtf8Line()) != null) {
+                    String t = textOf(line);
+                    if (t.isEmpty()) continue;
+                    all.append(t);
+                    String soFar = all.toString();
+                    main.post(() -> {
+                        if (!over) cb.onProgress(soFar);
+                    });
+                }
+            } catch (Exception e) {
+                if (!over) again("ارتباط با Gemini قطع شد");
+                return;
+            }
+            String a = all.toString();
+            String lang = Reply.done(a, "lang");
+            boolean nothing = lang != null && lang.toLowerCase(java.util.Locale.ROOT).contains("none");
+            if (!nothing && (lang == null || Reply.done(a, "t") == null)) {      // cut off: half a translation is no use
+                again("Gemini پاسخ کاملی نداد");
+                return;
+            }
+            main.post(() -> {
+                if (over) return;
+                over = true;
+                status.onStatus("");
+                cb.onDone(a);
+            });
+        }
+    }
+
+    private Request request(String model, JSONObject body) {
+        return new Request.Builder().url(base + "/v1beta/models/" + model + ":streamGenerateContent?alt=sse")
+                .header("x-goog-api-key", access.geminiKey())
+                .post(RequestBody.create(body.toString(), MediaType.get("application/json"))).build();
+    }
+
+    private static JSONArray part(String s) throws Exception {
+        return new JSONArray().put(new JSONObject().put("text", s));
+    }
+
+    private static boolean badKey(int code, String body) {
+        return code == 401 || code == 403 || body.contains("api key") || body.contains("api_key");
+    }
+
+    /** The text in one line of the stream. */
+    private static String textOf(String line) throws Exception {
+        if (!line.startsWith("data:")) return "";
+        JSONArray cs = new JSONObject(line.substring(5).trim()).optJSONArray("candidates");
+        JSONObject content = cs == null || cs.length() == 0 ? null : cs.getJSONObject(0).optJSONObject("content");
+        JSONArray ps = content == null ? null : content.optJSONArray("parts");
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; ps != null && i < ps.length(); i++) {
+            if (!ps.getJSONObject(i).optBoolean("thought")) b.append(ps.getJSONObject(i).optString("text"));
+        }
+        return b.toString();
     }
 
     private final class Job implements okhttp3.Callback {
@@ -95,18 +237,11 @@ final class Gemini implements Conversation.Translator {
                         .put("contents", new JSONArray().put(new JSONObject().put("role", "user").put("parts", part(user))))
                         .put("generationConfig", new JSONObject()
                                 .put("thinkingConfig", new JSONObject().put("thinkingLevel", "minimal")));
-                call = http.newCall(new Request.Builder()
-                        .url(base + "/v1beta/models/" + MODELS[which] + ":streamGenerateContent?alt=sse")
-                        .header("x-goog-api-key", access.geminiKey())
-                        .post(RequestBody.create(body.toString(), MediaType.get("application/json"))).build());
+                call = http.newCall(request(MODELS[which], body));
                 call.enqueue(this);
             } catch (Exception e) {                    // e.g. a key with characters a header can't carry
                 main.post(() -> give("کلید Gemini درست نیست؛ آن را در تنظیمات بررسی کنید"));
             }
-        }
-
-        private JSONArray part(String s) throws Exception {
-            return new JSONArray().put(new JSONObject().put("text", s));
         }
 
         /** The next model, or the keyless translator. */
@@ -136,7 +271,7 @@ final class Gemini implements Conversation.Translator {
             try (Response r = res) {
                 if (!r.isSuccessful()) {
                     String body = r.body() == null ? "" : r.body().string().toLowerCase(java.util.Locale.ROOT);
-                    if (r.code() == 401 || r.code() == 403 || body.contains("api key") || body.contains("api_key")) {
+                    if (badKey(r.code(), body)) {
                         main.post(() -> give("کلید Gemini پذیرفته نشد"));
                     } else {
                         next(r.code() == 429 ? "سهمیهٔ Gemini فعلاً پر است" : "خطای Gemini (" + r.code() + ")");
@@ -146,13 +281,7 @@ final class Gemini implements Conversation.Translator {
                 BufferedSource in = r.body().source();
                 String line;
                 while (!over && (line = in.readUtf8Line()) != null) {
-                    if (!line.startsWith("data:")) continue;
-                    JSONArray cs = new JSONObject(line.substring(5).trim()).optJSONArray("candidates");
-                    JSONObject content = cs == null || cs.length() == 0 ? null : cs.getJSONObject(0).optJSONObject("content");
-                    JSONArray ps = content == null ? null : content.optJSONArray("parts");
-                    for (int i = 0; ps != null && i < ps.length(); i++) {
-                        if (!ps.getJSONObject(i).optBoolean("thought")) all.append(ps.getJSONObject(i).optString("text"));
-                    }
+                    all.append(textOf(line));
                     if (translated) continue;
                     String t = Reply.done(all, "t");
                     if (t != null) {

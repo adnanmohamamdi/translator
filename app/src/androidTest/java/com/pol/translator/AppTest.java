@@ -38,6 +38,7 @@ public class AppTest {
     private final Instrumentation ins = InstrumentationRegistry.getInstrumentation();
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private Activity app;
+    private int sounds;
 
     @Test
     public void autoConversation() throws Exception {
@@ -51,20 +52,27 @@ public class AppTest {
         new Prefs(ctx).setGeminiKey("test");
         new Prefs(ctx).setEngine(Prefs.GEMINI);
 
+        Microphone.recording = recording();
         app = ins.startActivitySync(new Intent(ctx, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         SystemClock.sleep(2500);
         shot("1-start");
-        click("گفتگوی خودکار");
-        waitFor("안녕하십니까. 좋은 하루 보내고 계십니까?", 15000);
-        shot("2-persian");
+        press("شروع یا توقف گفتگوی خودکار");
+        SystemClock.sleep(2000);
+        shot("2-listening");
+        waitFor("안녕하십니까. 좋은 하루 보내고 계십니까?", 20000);
         waitFor("سلام. از دیدارتان خوشوقتم.", 40000);
         waitFor("Hello. Nice to meet you.", 5000);
         shot("3-both");
-        click("رو‌در‌رو");
+        assertTrue("sound is sent", requests.toString().contains("audio/wav"));
+        press("حالت رو در رو");
         SystemClock.sleep(500);
         shot("4-face");
-        click("بستن ✕");
-        click("توقف");
+        press("بستن");
+        press("شروع یا توقف گفتگوی خودکار");
+        press("جمله‌های آماده");
+        SystemClock.sleep(600);
+        shot("5-phrases");
+        ins.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
         ins.runOnMainSync(() -> {
             try {
                 java.lang.reflect.Method m = MainActivity.class.getDeclaredMethod("clearAll");
@@ -75,18 +83,75 @@ public class AppTest {
             }
         });
         assertTrue("cards are gone", find(app.getWindow().getDecorView(), "Hello. Nice to meet you.") == null);
-        click("نوشتاری");
-        shot("5-typed");
-        click("تنظیمات");
+        press("نوشتاری");
+        SystemClock.sleep(300);
+        shot("6-typed");
+        press("تنظیمات");
         SystemClock.sleep(500);
-        new Prefs(ctx).setEngine(Prefs.CLAUDE);
-        click("🔍 بررسی ترجمه، تشخیص گفتار و صدای گوشی");
-        SystemClock.sleep(2000);
-        shot("6-settings");
-        View check = find(app.getWindow().getDecorView(), "🔍 بررسی ترجمه، تشخیص گفتار و صدای گوشی");
-        ins.runOnMainSync(() -> ((View) check.getParent().getParent()).scrollBy(0, 5000));
+        shot("7-settings");
+        ins.runOnMainSync(app::finish);
+    }
+
+    /** Without a key: the phone's speech service, in turns, and the real free translator. */
+    @Test
+    public void conversationWithoutAKey() throws Exception {
+        Context ctx = ins.getTargetContext();
+        ins.getUiAutomation().grantRuntimePermission(ctx.getPackageName(), Manifest.permission.RECORD_AUDIO);
+        ins.getUiAutomation().grantRuntimePermission(ins.getContext().getPackageName(), Manifest.permission.RECORD_AUDIO);
+        PhoneEars.only = new ComponentName(ins.getContext().getPackageName(), FakeEarsService.class.getName());
+        Prefs prefs = new Prefs(ctx);
+        prefs.setEngine(Prefs.FREE);
+        prefs.setGeminiKey("");
+        app = ins.startActivitySync(new Intent(ctx, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SystemClock.sleep(1500);
+        press("شروع یا توقف گفتگوی خودکار");
+        SystemClock.sleep(700);
+        shot("8-activate");
+        ins.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+        prefs.setTurnsAccepted();
         SystemClock.sleep(500);
-        shot("7-settings-end");
+        press("شروع یا توقف گفتگوی خودکار");
+        waitFor("안녕하십니까? 좋은 하루 되십시오.", 20000);
+        waitFor("سلام، از دیدن شما خوشوقتم.", 40000);
+        shot("9-turns");
+        ins.runOnMainSync(app::finish);
+    }
+
+    /** Two voices with a pause between them, then silence. */
+    private static byte[] recording() {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        int[] ms = {1500, 2500, 6000, 3000};
+        java.util.Random r = new java.util.Random(1);
+        int n = 0;
+        for (int k = 0; k < ms.length; k++) {
+            for (int i = 0; i < ms[k] * 16; i++, n++) {
+                double v = r.nextGaussian() * 40;
+                if (k % 2 == 1) v += 6000 * (0.3 + 0.7 * Math.abs(Math.sin(n / 16000.0 * 12))) * Math.sin(n * 0.08);
+                short s = (short) v;
+                o.write(s);
+                o.write(s >> 8);
+            }
+        }
+        return o.toByteArray();
+    }
+
+    private View described(View v, String label) {
+        if (v.getVisibility() != View.VISIBLE) return null;
+        if (v.isClickable() && label.contentEquals(v.getContentDescription() == null ? "" : v.getContentDescription())) return v;
+        if (v instanceof ViewGroup) {
+            for (int i = ((ViewGroup) v).getChildCount() - 1; i >= 0; i--) {
+                View f = described(((ViewGroup) v).getChildAt(i), label);
+                if (f != null) return f;
+            }
+        }
+        return null;
+    }
+
+    private void press(String label) {
+        View v = described(app.getWindow().getDecorView(), label);
+        assertTrue("on screen: " + label, v != null);
+        ins.runOnMainSync(v::performClick);
+        ins.waitForIdleSync();
     }
 
     /** The real online translator; its output is kept to be read by a person. */
@@ -103,6 +168,11 @@ public class AppTest {
                 {"ko", "기숙사비는 다음 주까지 내셔야 합니다"}, {"ko", "교수님은 지금 자리에 안 계세요"},
                 {"ko", "논문은 잘 되어 가고 있어요"}, {"ko", "현금으로 하시겠어요 카드로 하시겠어요"},
         };
+        say = java.util.Arrays.copyOf(say, say.length + 4);
+        say[say.length - 4] = new String[]{"fa", "سلام استاد من دیروز نتایج شبیه سازی رو بررسی کردم دقت حلگر در عدد ماخ پایین خوب نیست برای همین روش جدیدی پیاده سازی کردم الان خطا نصف شده فقط زمان محاسبات کمی بیشتر شده میخواستم نظر شما رو بدونم اگر موافق باشید مقاله رو هفته آینده براتون میفرستم"};
+        say[say.length - 3] = new String[]{"ko", "안녕하세요 이번 학기 연구비 정산 때문에 연락드렸습니다 구비서류가 아직 제출되지 않았습니다 견적서하고 세금계산서를 금요일까지 산학협력단에 보내 주세요 기한이 지나면 불이익이 있을 수 있으니까 꼭 확인해 주시기 바랍니다 궁금한 점이 있으면 언제든지 말씀해 주세요"};
+        say[say.length - 2] = new String[]{"ko", "요즘 일이 많아서 너무 답답해요 설상가상으로 감기 몸살까지 왔어요 그래도 고진감래라고 하잖아요 조금만 더 힘내 봐요"};
+        say[say.length - 1] = new String[]{"ko", "보증금은 퇴실 점검이 끝난 후에 환급해 드립니다 관리비를 납부하지 않으시면 보증금에서 공제합니다"};
         StringBuilder log = new StringBuilder();
         OnlineTranslator[] t = {null};
         Prefs prefs = new Prefs(ins.getTargetContext());
@@ -167,11 +237,17 @@ public class AppTest {
                 return;
             }
             requests.add(body);
-            boolean fa = body.contains("Utterance (Persian)");
+            boolean sound = body.contains("audio/wav");
+            // the second recording is the Korean speaker
+            boolean fa = sound ? sounds++ == 0 : body.contains("Utterance (Persian)");
             String[] parts = fa
                     ? new String[]{"<status>ok</status><t>안녕하십니까. ", "좋은 하루 보내고 계십니까?</t>", "<en>Hello. Are you having a good day?</en><src>سلام، وقت بخیر.</src>"}
                     : new String[]{"<status>ok</status><t>سلام. ", "از دیدارتان خوشوقتم.</t>", "<en>Hello. Nice to meet you.</en><src>네, 안녕하십니까. 반갑습니다.</src>"};
             out.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".getBytes());
+            if (sound) {
+                parts = fa ? new String[]{"<lang>fa</lang><src>سلام، وقت بخیر.</src>", "<t>안녕하십니까. 좋은 하루 ", "보내고 계십니까?</t><en>Hello. Are you having a good day?</en>"}
+                        : new String[]{"<lang>ko</lang><src>네, 안녕하십니까. 반갑습니다.</src>", "<t>سلام. از دیدارتان ", "خوشوقتم.</t><en>Hello. Nice to meet you.</en>"};
+            }
             boolean google = first.contains("streamGenerateContent");
             for (String p : parts) {
                 Thread.sleep(150);
@@ -199,13 +275,6 @@ public class AppTest {
             }
         }
         return null;
-    }
-
-    private void click(String text) {
-        TextView t = find(app.getWindow().getDecorView(), text);
-        assertTrue("on screen: " + text, t != null);
-        ins.runOnMainSync(t::performClick);
-        ins.waitForIdleSync();
     }
 
     private void waitFor(String text, long ms) throws Exception {

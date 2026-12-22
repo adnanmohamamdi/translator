@@ -46,4 +46,21 @@ public class PhrasebookTest {
         assertEquals("시간이 있습니까?", Phrasebook.formal("시간이 있나요?"));
         assertEquals("아닙니다.", Phrasebook.formal("아니에요."));
     }
+
+    @Test
+    public void longSpeechGetsItsFullStops() {
+        assertEquals("안녕하십니까? 저는 이번 주에 회의가 있습니다. 비가 오니까 우산을 가져오세요. 발표 자료를 준비해 주시겠습니까?",
+                Phrasebook.sentences("안녕하십니까 저는 이번 주에 회의가 있습니다 비가 오니까 우산을 가져오세요 발표 자료를 준비해 주시겠습니까", false));
+        assertEquals("من دیروز به بیمارستان رفتم. دکتر گفت که باید استراحت کنم و دارو مصرف کنم. فردا هم نوبت دارم",
+                Phrasebook.sentences("من دیروز به بیمارستان رفتم دکتر گفت که باید استراحت کنم و دارو مصرف کنم فردا هم نوبت دارم", true));
+        String short1 = "کتابی که دارم این است";
+        assertEquals(short1, Phrasebook.sentences(short1, true));
+    }
+
+    @Test
+    public void findsDifficultWords() {
+        String w = Lexicon.in("구비서류를 제출하셔야 하고 너무 답답했습니다");
+        assertTrue(w, w.contains("مدارک لازم") && w.contains("کلافه"));
+        assertEquals("", Lexicon.in("안녕하세요"));
+    }
 }
