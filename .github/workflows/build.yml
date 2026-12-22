@@ -73,3 +73,12 @@ jobs:
         with:
           name: screens
           path: screens
+
+      - name: Publish screenshots to the test-screens branch
+        if: always()
+        run: |
+          cd screens && rm -rf .git && git init -q
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git checkout -q -b test-screens && git add -A && git commit -q -m "Screens from ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" test-screens
