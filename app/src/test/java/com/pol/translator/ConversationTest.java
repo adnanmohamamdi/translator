@@ -162,6 +162,43 @@ public class ConversationTest {
     }
 
     @Test
+    public void aLongSpeechIsTranslatedInPartsAndReadWhenItIsOver() {
+        String part = new String(new char[210]).replace('\0', 'س');
+        c.start(Conversation.AUTO);
+        for (int i = 0; i < 5; i++) {
+            hear(part + i);
+            call().onTranslation(Reply.OK, "말" + i);
+            pass(300);
+            c.onSpeechStart();
+            pass(4000);
+            assertFalse("not interrupted", log.toString().contains("say"));
+            assertEquals("listen fa", did());
+        }
+        assertEquals("each part once", 5, calls.size());
+        nothing(true);
+        for (int i = 0; i < 5; i++) {
+            assertEquals("say 말" + i, did());
+            finishSpeaking();
+        }
+        assertEquals("listen ko", did());
+    }
+
+    @Test
+    public void hundredsOfTurnsStaySmall() {
+        c.start(Conversation.AUTO);
+        for (int i = 0; i < 300; i++) {
+            boolean fa = i % 2 == 0;
+            hear(fa ? "سلام " + i : "안녕 " + i);
+            call().onTranslation(Reply.OK, fa ? "안녕" : "سلام");
+            pass(900);
+            assertTrue(did().startsWith("say"));
+            finishSpeaking();
+            assertEquals(fa ? "listen ko" : "listen fa", did());
+        }
+        assertTrue(asked.get(299).split("\n").length < 14);
+    }
+
+    @Test
     public void aDifferentFinalTextIsTranslatedAgain() {
         c.start(Conversation.AUTO);
         c.onPartial("من فردا");

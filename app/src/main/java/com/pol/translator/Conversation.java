@@ -11,6 +11,8 @@ import java.util.List;
 final class Conversation {
 
     static final int AUTO = 0, FROM_FA = 1, FROM_KO = 2;
+    /** Long speech is translated in parts of about this many characters, read aloud when it is over. */
+    private static final int PART = 200;
     private static final int MAX_SILENCES = 40;      // auto mode gives up after a few minutes of nothing
 
     /** Hears one person in one language; each listen() ends in exactly one onHeard/onNothing/onBroken. */
@@ -91,11 +93,12 @@ final class Conversation {
     private int mode, silences, speech;
     private String lastPartial = "", beforeDraft;          // beforeDraft: the turn already shows unconfirmed words
     private long quietSince;
+    private boolean goingOn, goingOnPersian;               // earlier parts of this speech are already in the queue
     private boolean running, listening, speaking, finishing, pausing, expectPersian = true, hearingPersian = true;
 
     private final Runnable endOfTurn = () -> {
         pausing = false;
-        if (turn != null) close(turn);
+        endSpeech();
     };
     private final Runnable relisten = this::listen;
     private final Runnable next = this::pump;
@@ -114,7 +117,8 @@ final class Conversation {
     boolean listening() { return listening; }
     boolean speaking() { return speaking; }
     boolean translating() { return !queue.isEmpty(); }
-    boolean expectPersian() { return turn != null ? turn.persian : expectPersian; }
+    boolean expectPersian() { return turn != null ? turn.persian : goingOn ? goingOnPersian : expectPersian; }
+    private boolean talking() { return turn != null || goingOn; }
 
     // ---------------------------------------------------------------- control
 
@@ -142,6 +146,7 @@ final class Conversation {
         stopEars();
         hush();
         queue.clear();
+        goingOn = false;
         if (turn != null) {
             Turn t = turn;
             turn = null;
@@ -157,8 +162,8 @@ final class Conversation {
         if (listening) {
             finishing = true;
             ears.finish();
-        } else if (turn != null) {
-            close(turn);
+        } else if (talking()) {
+            endSpeech();
         } else {
             stop();
         }
@@ -168,7 +173,7 @@ final class Conversation {
     /** Auto mode: the other person is going to speak. */
     void flip() {
         expectPersian = !expectPersian;
-        if (running && turn == null && !speaking && queue.isEmpty()) {
+        if (running && !talking() && !speaking && queue.isEmpty()) {
             stopEars();
             listen();
         }
@@ -198,11 +203,11 @@ final class Conversation {
 
     private void listen() {
         timer.cancel(relisten);
-        if (!running || listening || speaking || turn == null && !queue.isEmpty()) return;
+        if (!running || listening || speaking || !talking() && !queue.isEmpty()) return;
         listening = true;
         lastPartial = "";
         beforeDraft = null;
-        hearingPersian = turn != null ? turn.persian : expectPersian;
+        hearingPersian = expectPersian();
         ears.listen(hearingPersian);
         ui.onState();
     }
@@ -272,6 +277,15 @@ final class Conversation {
             close(turn);
             return;
         }
+        if (turn.source.length() >= PART) {            // a long speech: this part is complete
+            Turn part = turn;
+            turn = null;
+            goingOn = true;
+            goingOnPersian = part.persian;
+            part.closed = true;
+            remember(part);
+            queue.add(part);
+        }
         pausing = true;
         timer.cancel(endOfTurn);
         timer.in(Math.max(200, settings.pauseMs() - (timer.now() - quietSince)), endOfTurn);   // silence so far counts
@@ -282,9 +296,9 @@ final class Conversation {
     void onNothing(boolean speech) {
         if (!listening) return;
         listening = false;
-        if (turn != null) {
+        if (talking()) {
             if (pausing && !finishing) timer.in(100, relisten);
-            else close(turn);
+            else endSpeech();
             return;
         }
         if (finishing || mode != AUTO && ++silences >= 2) {
@@ -327,11 +341,26 @@ final class Conversation {
 
     // ---------------------------------------------------------------- finished turns
 
+    private void endSpeech() {
+        if (turn != null) {
+            close(turn);
+            return;
+        }
+        if (!goingOn) return;
+        goingOn = finishing = false;
+        stopPause();
+        stopEars();
+        if (mode == AUTO) expectPersian = !goingOnPersian;
+        else running = false;
+        pump();
+        ui.onState();
+    }
+
     private void close(Turn t) {
         stopPause();
         stopEars();
         if (t == turn) turn = null;
-        finishing = false;
+        finishing = goingOn = false;
         t.closed = true;
         if (mode == AUTO) expectPersian = !t.persian;
         else running = false;                          // one sentence per tap
@@ -389,6 +418,10 @@ final class Conversation {
                 });
     }
 
+    private static String brief(String s) {
+        return s.length() <= 160 ? s : s.substring(0, 160) + "…";
+    }
+
     private static boolean same(String a, String b) {
         return a.replaceAll("[\\s\\p{Punct}؟،؛]+", "").equals(b.replaceAll("[\\s\\p{Punct}؟،؛]+", "")) && !b.isEmpty();
     }
@@ -396,17 +429,21 @@ final class Conversation {
     private void remember(Turn t) {
         if (!t.closed || !t.ready || t.remembered || t.status != Reply.OK) return;
         t.remembered = true;
-        history.add((t.persian ? "Persian speaker: " : "Korean speaker: ") + t.source + "  →  " + t.translation);
+        history.add((t.persian ? "Persian speaker: " : "Korean speaker: ") + brief(t.source) + "  →  " + brief(t.translation));
         while (history.size() > 8) history.removeFirst();
     }
 
     /** Reads finished turns aloud in order; when none are left, listens again. */
     private void pump() {
         timer.cancel(next);
+        if (talking()) {                               // never talk over someone
+            if (!speaking) listen();
+            return;
+        }
         while (!speaking) {
             Turn h = queue.peek();
             if (h == null) {
-                if (running && turn == null) listen();
+                if (running) listen();
                 ui.onState();
                 return;
             }

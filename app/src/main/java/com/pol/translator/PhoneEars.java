@@ -45,6 +45,7 @@ final class PhoneEars implements Conversation.Ears {
     private final int[] service = {0, 0};          // chosen service per language: [Korean, Persian]
     private SpeechRecognizer recognizer;
     private ComponentName recognizerService;
+    private int uses;                              // long conversations: a fresh recognizer now and then
     private Session session;
     private int failures;                          // in a row, without any result
     private boolean plain;                         // the service rejects optional settings
@@ -126,7 +127,8 @@ final class PhoneEars implements Conversation.Ears {
     private void open(boolean persian) {
         load();
         ComponentName wanted = services.isEmpty() ? null : services.get(service[persian ? 1 : 0]);
-        if (recognizer != null && wanted != recognizerService) cancel();
+        if (recognizer != null && (wanted != recognizerService || ++uses > 25)) cancel();
+        if (recognizer == null) uses = 0;
         recognizerService = wanted;
         try {
             if (recognizer != null) {

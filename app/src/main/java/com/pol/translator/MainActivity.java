@@ -45,6 +45,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
     private OnlineTranslator online;
     private Gemini gemini;
     private TextView offer;
+    private boolean scrolling;
     private Conversation.Translator translator;
     private TextView banner;
     private Conversation engine;
@@ -87,6 +88,11 @@ public class MainActivity extends Activity implements Conversation.Screen {
         translator = (fromPersian, text, system, user, cb) ->
                 (prefs.engine() == Prefs.CLAUDE ? claude : prefs.engine() == Prefs.GEMINI ? gemini : online).translate(fromPersian, text, system, user, cb);
         engine = new Conversation(ears, voice, translator, new Conversation.Timer() {
+            @Override
+            public long now() {
+                return android.os.SystemClock.elapsedRealtime();
+            }
+
             @Override
             public void in(long ms, Runnable r) {
                 clock.postDelayed(r, ms);
@@ -648,7 +654,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
         card.addView(actions);
         t.view = new TextView[]{src, dst, en};
         list.addView(card, list.indexOfChild(live), spaced());
-        if (list.getChildCount() > 62) list.removeViewAt(1);       // keep memory use flat
+        if (list.getChildCount() > 42) list.removeViewAt(1);       // keep memory use flat
         onUpdate(t);
     }
 
@@ -709,7 +715,12 @@ public class MainActivity extends Activity implements Conversation.Screen {
     // ---------------------------------------------------------------- views
 
     private void scrollDown() {
-        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        if (scrolling) return;                         // many updates a second while someone talks
+        scrolling = true;
+        scroll.postDelayed(() -> {
+            scrolling = false;
+            scroll.scrollTo(0, Math.max(0, list.getHeight() - scroll.getHeight()));
+        }, 60);
     }
 
     private int dp(int v) {
