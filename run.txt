@@ -1,0 +1,62 @@
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Loading weights:   0%|          | 0/167 [00:00<?, ?it/s]Loading weights: 100%|██████████| 167/167 [00:00<00:00, 6378.91it/s]
+/home/runner/work/translator/translator/train.py:91: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(n,torch.zeros(1,LEN),'full.onnx',input_names=['pcm'],output_names=['score'],opset_version=17,dynamo=False)
+/home/runner/.local/lib/python3.14/site-packages/torch/onnx/_internal/torchscript_exporter/jit_utils.py:308: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/jit/passes/onnx/constant_fold.cpp:178.)
+  _C._jit_pass_onnx_node_shape_type_inference(node, params_dict, opset_version)
+/home/runner/.local/lib/python3.14/site-packages/torch/onnx/_internal/torchscript_exporter/utils.py:712: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/jit/passes/onnx/constant_fold.cpp:178.)
+  _C._jit_pass_onnx_graph_shape_type_inference(
+/home/runner/.local/lib/python3.14/site-packages/torch/onnx/_internal/torchscript_exporter/utils.py:1185: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/jit/passes/onnx/constant_fold.cpp:178.)
+  _C._jit_pass_onnx_graph_shape_type_inference(
+[0;93m2026-12-22 14:59:52.420926133 [W:onnxruntime:Default, device_discovery.cc:95 GetPciBusId] Skipping pci_bus_id for PCI path at "/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171" because filename "5620e0c7-8062-4dce-aeb7-520c7ef76171" did not match expected pattern of [0-9a-f]+:[0-9a-f]+:[0-9a-f]+[.][0-9a-f]+[m
+WARNING:root:Please consider to run pre-processing before quantization. Refer to example: https://github.com/microsoft/onnxruntime-inference-examples/blob/main/quantization/image_classification/cpu/ReadMe.md 
+export: torch 0.1285 onnx 0.1179 10397 KB
+fleurs {0: 2300, 1: 3100} 67.51516079902649
+ok kresnik/zeroth_korean 300
+no mozilla-foundation/common_voice_11_0 DatasetNotFoundError("Dataset 'mozilla-foundation/common_voice_11_0' doesn't exist on the Hub or cannot be accessed.")
+ok hezarai/common-voice-13-fa 300
+ok SeyedAli/Persian-Speech-Dataset 300
+Ignoring part of dataset_info from the dataset card: The `splits` field in YAML is malformed or missing the name/num_examples/num_bytes fields
+WARNING:datasets.info:Ignoring part of dataset_info from the dataset card: The `splits` field in YAML is malformed or missing the name/num_examples/num_bytes fields
+ok MohammadGholizadeh/fleurs-farsi 300
+ok pourmand1376/asr-farsi-youtube-chunked-10-seconds 300
+ok pourmand1376/asr-farsi-youtube-chunked-10-seconds 300
+ok kresnik/zeroth_korean 2500
+ko000 [('data/ko000/audio/00000000.tar.gz', 968), ('data/ko000/audio/00000001.tar.gz', 967), ('data/ko000/audio/00000002.tar.gz', 1056), ('data/ko000/audio/00000003.tar.gz', 952)] 278
+ok yodas ko000 1242 349
+ko100 [('data/ko100/audio/00000000.tar.gz', 944), ('data/ko100/audio/00000001.tar.gz', 930), ('data/ko100/audio/00000002.tar.gz', 909), ('data/ko100/audio/00000003.tar.gz', 1023)] 500
+ok yodas ko100 487 139
+fa000 [('data/fa000/audio/00000000.tar.gz', 444), ('data/fa000/audio/00000001.tar.gz', 515), ('data/fa000/audio/00000002.tar.gz', 499), ('data/fa000/audio/00000003.tar.gz', 412)] 8
+ok yodas fa000 467 143
+no yodas fa100 TypeError("string indices must be integers, not 'str'")
+train {0: 6535, 1: 4989} 199s
+Loading weights:   0%|          | 0/167 [00:00<?, ?it/s]Loading weights: 100%|██████████| 167/167 [00:00<00:00, 5408.75it/s]
+100 loss 0.5899 421s
+200 loss 0.2333 639s
+300 loss 0.1854 856s
+400 loss 0.1701 1070s
+500 loss 0.1632 1284s
+600 loss 0.1550 1499s
+700 loss 0.1382 1712s
+800 loss 0.1318 1928s
+900 loss 0.1262 2142s
+1000 loss 0.1227 2351s
+1100 loss 0.1303 2566s
+/home/runner/work/translator/translator/train.py:91: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(n,torch.zeros(1,LEN),'full.onnx',input_names=['pcm'],output_names=['score'],opset_version=17,dynamo=False)
+/home/runner/.local/lib/python3.14/site-packages/torch/onnx/_internal/torchscript_exporter/jit_utils.py:308: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/jit/passes/onnx/constant_fold.cpp:178.)
+  _C._jit_pass_onnx_node_shape_type_inference(node, params_dict, opset_version)
+/home/runner/.local/lib/python3.14/site-packages/torch/onnx/_internal/torchscript_exporter/utils.py:712: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/jit/passes/onnx/constant_fold.cpp:178.)
+  _C._jit_pass_onnx_graph_shape_type_inference(
+/home/runner/.local/lib/python3.14/site-packages/torch/onnx/_internal/torchscript_exporter/utils.py:1185: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/jit/passes/onnx/constant_fold.cpp:178.)
+  _C._jit_pass_onnx_graph_shape_type_inference(
+WARNING:root:Please consider to run pre-processing before quantization. Refer to example: https://github.com/microsoft/onnxruntime-inference-examples/blob/main/quantization/image_classification/cpu/ReadMe.md 
+export: torch -0.5528 onnx -0.5624 10397 KB
+int8 11 ms 10397 KB
+== int8
+1s fleurs ko 0.953 fa 0.993 noisy ko 0.937 fa 0.940 ko zeroth 0.990 fa common-voice-13-fatest 0.870 fa Persian-Speech-Datasettest 0.930 fa fleurs-farsitest 0.990 fa asr-farsi-youtube-chunked-10-secondsval 0.950 fa asr-farsi-youtube-chunked-10-secondstrain 0.960 yodas ko000 0.860 yodas ko100 0.921 yodas fa000 0.756
+1.5s fleurs ko 0.992 fa 1.000 noisy ko 0.945 fa 0.970 ko zeroth 1.000 fa common-voice-13-fatest 0.950 fa Persian-Speech-Datasettest 0.950 fa fleurs-farsitest 1.000 fa asr-farsi-youtube-chunked-10-secondsval 0.950 fa asr-farsi-youtube-chunked-10-secondstrain 0.970 yodas ko000 0.900 yodas ko100 0.955 yodas fa000 0.795
+2s fleurs ko 0.992 fa 1.000 noisy ko 0.976 fa 0.993 ko zeroth 1.000 fa common-voice-13-fatest 1.000 fa Persian-Speech-Datasettest 0.970 fa fleurs-farsitest 1.000 fa asr-farsi-youtube-chunked-10-secondsval 0.970 fa asr-farsi-youtube-chunked-10-secondstrain 0.980 yodas ko000 0.880 yodas ko100 0.933 yodas fa000 0.795
+3s fleurs ko 1.000 fa 1.000 noisy ko 0.984 fa 0.993 ko zeroth 1.000 fa common-voice-13-fatest 0.980 fa Persian-Speech-Datasettest 0.970 fa fleurs-farsitest 1.000 fa asr-farsi-youtube-chunked-10-secondsval 0.970 fa asr-farsi-youtube-chunked-10-secondstrain 0.970 yodas ko000 0.900 yodas ko100 0.933 yodas fa000 0.821
+5s fleurs ko 1.000 fa 1.000 noisy ko 0.992 fa 0.993 ko zeroth 1.000 fa common-voice-13-fatest 1.000 fa Persian-Speech-Datasettest 0.960 fa fleurs-farsitest 1.000 fa asr-farsi-youtube-chunked-10-secondsval 0.990 fa asr-farsi-youtube-chunked-10-secondstrain 1.000 yodas ko000 0.900 yodas ko100 0.944 yodas fa000 0.782
+done 2649s

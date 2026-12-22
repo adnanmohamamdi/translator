@@ -1,0 +1,19 @@
+100 loss 0.5899 421s
+200 loss 0.2333 639s
+300 loss 0.1854 856s
+400 loss 0.1701 1070s
+500 loss 0.1632 1284s
+600 loss 0.1550 1499s
+700 loss 0.1382 1712s
+800 loss 0.1318 1928s
+900 loss 0.1262 2142s
+1000 loss 0.1227 2351s
+1100 loss 0.1303 2566s
+int8 11 ms 10397 KB
+== int8
+1s fleurs ko 0.953 fa 0.993 noisy ko 0.937 fa 0.940 ko zeroth 0.990 fa common-voice-13-fatest 0.870 fa Persian-Speech-Datasettest 0.930 fa fleurs-farsitest 0.990 fa asr-farsi-youtube-chunked-10-secondsval 0.950 fa asr-farsi-youtube-chunked-10-secondstrain 0.960 yodas ko000 0.860 yodas ko100 0.921 yodas fa000 0.756
+1.5s fleurs ko 0.992 fa 1.000 noisy ko 0.945 fa 0.970 ko zeroth 1.000 fa common-voice-13-fatest 0.950 fa Persian-Speech-Datasettest 0.950 fa fleurs-farsitest 1.000 fa asr-farsi-youtube-chunked-10-secondsval 0.950 fa asr-farsi-youtube-chunked-10-secondstrain 0.970 yodas ko000 0.900 yodas ko100 0.955 yodas fa000 0.795
+2s fleurs ko 0.992 fa 1.000 noisy ko 0.976 fa 0.993 ko zeroth 1.000 fa common-voice-13-fatest 1.000 fa Persian-Speech-Datasettest 0.970 fa fleurs-farsitest 1.000 fa asr-farsi-youtube-chunked-10-secondsval 0.970 fa asr-farsi-youtube-chunked-10-secondstrain 0.980 yodas ko000 0.880 yodas ko100 0.933 yodas fa000 0.795
+3s fleurs ko 1.000 fa 1.000 noisy ko 0.984 fa 0.993 ko zeroth 1.000 fa common-voice-13-fatest 0.980 fa Persian-Speech-Datasettest 0.970 fa fleurs-farsitest 1.000 fa asr-farsi-youtube-chunked-10-secondsval 0.970 fa asr-farsi-youtube-chunked-10-secondstrain 0.970 yodas ko000 0.900 yodas ko100 0.933 yodas fa000 0.821
+5s fleurs ko 1.000 fa 1.000 noisy ko 0.992 fa 0.993 ko zeroth 1.000 fa common-voice-13-fatest 1.000 fa Persian-Speech-Datasettest 0.960 fa fleurs-farsitest 1.000 fa asr-farsi-youtube-chunked-10-secondsval 0.990 fa asr-farsi-youtube-chunked-10-secondstrain 1.000 yodas ko000 0.900 yodas ko100 0.944 yodas fa000 0.782
+done 2649s
