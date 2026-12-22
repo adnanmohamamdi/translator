@@ -1,0 +1,102 @@
+سلام خوبی
+   → 안녕하십니까? 잘 지내고 계십니까?  [34 ms]
+   = Hello. How are you?
+من فردا ساعت ده با استاد جلسه دارم
+   → 저는 내일 10시에 교수님과 미팅이 있습니다.  [630 ms]
+   = I have a meeting with my professor tomorrow at 10:00 AM.
+میشه لطفا این فرم رو امضا کنید
+   → 이 서류에 서명해 주시겠습니까?  [601 ms]
+   = Could you please sign this document?
+آب گرم اتاقم قطع شده لطفا کسی رو بفرستید
+   → 제 방의 온수가 끊겼습니다. 사람을 보내 주십시오.  [643 ms]
+   = The hot water in my room has stopped working. Please send someone.
+من به این دارو حساسیت دارم
+   → 저는 이 약에 알레르기가 있습니다.  [595 ms]
+   = I am allergic to this medication.
+میخوام ویزامو تمدید کنم چه مدارکی لازمه
+   → 비자를 연장하고 싶은데 어떤 서류가 필요합니까?  [635 ms]
+   = I want to extend my visa. What documents do I need?
+نتایج شبیه سازی رو تا جمعه براتون میفرستم
+   → 시뮬레이션 결과를 금요일까지 보내드리겠습니다.  [576 ms]
+   = We will send you the simulation results by Friday.
+این غذا گوشت خوک داره
+   → 이 음식에는 돼지고기가 들어 있습니다.  [675 ms]
+   = This dish contains pork.
+ببخشید دیر کردم اتوبوس تاخیر داشت
+   → 죄송합니다. 버스가 늦었습니다.  [581 ms]
+   = I'm sorry. The bus was late.
+کارت اقامتم کی آماده میشه
+   → 제 거주증은 언제 준비됩니까?  [591 ms]
+   = When will my residence card be ready?
+استاد من نمیتونم جلسه فردا بیام چون باید برم بیمارستان میشه پنجشنبه بیام
+   → 교수님, 저는 내일 회의에 참석할 수 없습니다. 병원에 가야 하기 때문입니다. 목요일에 참석해도 되겠습니까?  [732 ms]
+   = Professor, I won't be able to attend the meeting tomorrow. It's because I have to go to the hospital. Would it be okay for me to attend on Thursday?
+ما داریم یک حلگر جریان تراکم پذیر برای عدد ماخ پایین توسعه میدیم
+   → 저희는 낮은 마하수를 위한 압축성 유동 해석기를 개발하고 있습니다.  [661 ms]
+   = We are developing a compressible flow solver for low Mach numbers.
+다음 주 화요일에 연구실 회의가 있으니까 발표 자료를 준비해 주세요
+   → چون جلسه آزمایشگاه روز سه‌شنبه هفته آینده برگزار می‌شود، لطفاً مطالب ارائه خود را آماده کنید.  [839 ms]
+   = Since the lab session will be held next Tuesday, please prepare your presentation materials.
+안녕하세요
+   → سلام.  [1 ms]
+   = hello.
+내일 회의는 오후 세 시로 변경되었습니다
+   → جلسه فردا به ساعت سه بعد از ظهر تغییر کرده است.  [801 ms]
+   = The meeting tomorrow has been rescheduled to 3:00 p.m.
+보고서를 금요일까지 제출해 주세요
+   → لطفاً گزارش را تا روز جمعه ارسال کنید.  [644 ms]
+   = Please submit the report by Friday.
+여권하고 외국인등록증을 보여 주세요
+   → لطفاً گذرنامه و کارت اقامت خارجی خود را نشان دهید.  [709 ms]
+   = Please show your passport and alien registration card.
+이 약은 하루 세 번 식후에 드세요
+   → این دارو را سه بار در روز بعد از غذا مصرف کنید.  [685 ms]
+   = Take this medication three times a day after meals.
+기숙사비는 다음 주까지 내셔야 합니다
+   → هزینه خوابگاه باید تا هفته آینده پرداخت شود.  [741 ms]
+   = The dormitory fee must be paid by next week.
+교수님은 지금 자리에 안 계세요
+   → استاد اکنون در محل کار خود نیستند.  [654 ms]
+   = The teacher is not at work right now.
+논문은 잘 되어 가고 있어요
+   → کار پایان‌نامه خوب پیش می‌رود.  [595 ms]
+   = The thesis work is progressing well.
+현금으로 하시겠어요 카드로 하시겠어요
+   → آیا می‌خواهید با پول نقد پرداخت کنید؟ یا با کارت؟  [644 ms]
+   = Would you like to pay in cash or by card?
+با توجه به اینکه بودجه پروژه هنوز تایید نشده خواهشمندم خرید تجهیزات رو تا تصویب نهایی به تعویق بندازید
+   → 프로젝트 예산이 아직 승인되지 않았으므로 최종 승인될 때까지 장비 구매를 연기해 주시기 바랍니다.  [623 ms]
+   = Since the project budget has not yet been approved, please postpone the purchase of equipment until final approval.
+اگر امکانش هست میخواستم زمان دفاع رو دو هفته عقب بندازیم چون نتایج آزمایشگاهی هنوز کامل نیست
+   → 가능하다면 논문 심사를 2주 정도 연기하고 싶은데, 아직 실험실 결과가 완전히 나오지 않았기 때문입니다.  [741 ms]
+   = If possible, I would like to postpone the paper review by about two weeks, as the lab results are not yet fully available.
+هرچند روش پیشنهادی دقت بالاتری داره اما هزینه محاسباتیش برای شبکه های بزرگ خیلی زیاده
+   → 제안된 방법은 더 높은 정확도를 가지고 있지만 대규모 네트워크의 경우 계산 비용이 너무 높습니다.  [672 ms]
+   = The proposed method has higher accuracy, but the computational cost is too high for large-scale networks.
+تو الان کجایی من ده دقیقه دیگه میرسم
+   → 지금 어디십니까? 저는 10분 후에 도착할 것입니다.  [556 ms]
+   = Where are you now? I'll be there in 10 minutes.
+연구비 집행 기한이 이번 달 말까지이므로 미집행 잔액은 반납하셔야 하며 연장을 원하시면 사유서를 첨부하여 신청해 주시기 바랍니다
+   → از آنجایی که مهلت استفاده از بودجه تحقیقاتی تا پایان این ماه است، باید مبلغ باقی‌مانده استفاده‌نشده را بازگردانید. اگر مایل به تمدید مهلت هستید، لطفاً درخواست خود را همراه با یک نامه حاوی دلیل تمدید ارسال کنید.  [1493 ms]
+   = Since the deadline for using the research budget is the end of this month, you must return the remaining unused amount. If you wish to extend the deadline, please submit your request along with a letter stating the reason for the extension.
+제출하신 서류에 미비한 점이 있어서 보완 요청을 드렸는데 아직 회신을 받지 못했습니다
+   → ما از شما خواستیم که مدارک ناقصی را که ارسال کرده بودید تکمیل کنید، اما هنوز پاسخی از شما دریافت نکرده‌ایم.  [1108 ms]
+   = We asked you to complete the incomplete documents you had submitted, but we have not yet received a response from you.
+수치해석 결과가 실험값과 차이가 나는 이유는 난류 모델의 한계 때문인 것으로 보입니다
+   → به نظر می‌رسد که دلیل تفاوت بین نتایج تحلیل عددی و مقادیر تجربی، محدودیت‌های مدل آشفتگی باشد.  [973 ms]
+   = The reason for the discrepancy between the numerical analysis results and the experimental values seems to be the limitations of the turbulence model.
+야 너 밥 먹었어 빨리 와
+   → هی، شما غذا خوردی، زود تشریف بیاورید.  [569 ms]
+   = Hey, you've eaten. Come back soon.
+سلام استاد من دیروز نتایج شبیه سازی رو بررسی کردم دقت حلگر در عدد ماخ پایین خوب نیست برای همین روش جدیدی پیاده سازی کردم الان خطا نصف شده فقط زمان محاسبات کمی بیشتر شده میخواستم نظر شما رو بدونم اگر موافق باشید مقاله رو هفته آینده براتون میفرستم
+   → 안녕하십니까, 교수님. 어제 시뮬레이션 결과를 검토했습니다. 낮은 마하수에서 솔버의 정확도가 좋지 않습니다. 그래서 새로운 방법을 구현했습니다. 이제 오차가 절반으로 줄었습니다. 단지 계산 시간이 조금 더 늘어났을 뿐입니다. 교수님의 의견을 듣고 싶습니다. 동의하신다면 다음 주에 논문을 보내드리겠습니다.  [1387 ms]
+   = Hello, Professor. I reviewed the simulation results yesterday. The solver's accuracy is poor at low Mach numbers. So, I implemented a new method. Now, the error has been reduced by half. The calculation time has only increased slightly. I would like to hear your opinion, Professor. If you agree, I will send you the paper next week.
+안녕하세요 이번 학기 연구비 정산 때문에 연락드렸습니다 구비서류가 아직 제출되지 않았습니다 견적서하고 세금계산서를 금요일까지 산학협력단에 보내 주세요 기한이 지나면 불이익이 있을 수 있으니까 꼭 확인해 주시기 바랍니다 궁금한 점이 있으면 언제든지 말씀해 주세요
+   → سلام. من به دلیل تسویه حساب هزینه‌های پژوهشی این ترم با شما تماس گرفتم. مدارک مورد نیاز هنوز ارسال نشده است. لطفاً پیش‌فاکتور و صورت‌حساب مالیاتی را تا روز جمعه برای دفتر همکاری‌های دانشگاه و صنعت ارسال کنید. لطفاً حتماً بررسی کنید، زیرا پس از اتمام مهلت ممکن است دچار مشکل شوید. اگر سوالی دارید، لطفاً هر زمان که خواستید مطرح کنید.  [1514 ms]
+   = Hello. I am contacting you regarding the settlement of research expenses for this semester. The required documents have not been submitted yet. Please send the proforma invoice and tax invoice to the Office of University-Industry Cooperation by Friday. Please be sure to check, as you may encounter problems after the deadline. If you have any questions, please feel free to ask them at any time.
+요즘 일이 많아서 너무 답답해요 설상가상으로 감기 몸살까지 왔어요 그래도 고진감래라고 하잖아요 조금만 더 힘내 봐요
+   → این روزها خیلی کار دارم و خیلی کلافه‌ام. روی هم رفته، سرماخوردگی و تب هم گرفتم. با این حال، می‌گویند بعد از سختی، آسانی است. کمی بیشتر تلاش کنید.  [842 ms]
+   = These days, I have a lot of work and I'm very frustrated. On top of everything, I also caught a cold and had a fever. However, they say that after hardship comes ease. Try a little harder.
+보증금은 퇴실 점검이 끝난 후에 환급해 드립니다 관리비를 납부하지 않으시면 보증금에서 공제합니다
+   → پس از اتمام بازرسی هنگام خروج، مبلغ ودیعه به شما بازگردانده خواهد شد. اگر هزینه مدیریت را پرداخت نکنید، از مبلغ ودیعه کسر خواهد شد.  [844 ms]
+   = The security deposit will be returned to you after the inspection upon check-out. If you do not pay the management fee, it will be deducted from the security deposit.

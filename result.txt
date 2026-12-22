@@ -1,0 +1,8 @@
+
+com.pol.translator.AppTest:.....
+
+Time: 212.956
+
+OK (5 tests)
+
+
