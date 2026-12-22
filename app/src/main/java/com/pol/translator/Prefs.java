@@ -4,23 +4,41 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /** User settings, saved on the phone. */
-final class Prefs {
+final class Prefs implements Conversation.Settings, Claude.Access {
     private final SharedPreferences sp;
 
     Prefs(Context c) {
         sp = c.getSharedPreferences("pol_settings", Context.MODE_PRIVATE);
     }
 
-    String claudeKey() {
+    @Override
+    public String claudeKey() {
         String k = sp.getString("claude_key", "");
         if (k.isEmpty()) k = sp.getString("api_key", "");          // key saved by version 2
         return k.replaceAll("\\s+", "");
     }
     void setClaudeKey(String v) { sp.edit().putString("claude_key", v.trim()).apply(); }
 
-    /** Sonnet (more accurate) instead of Haiku (faster). */
-    boolean accurate() { return sp.getBoolean("accurate", true); }
-    void setAccurate(boolean v) { sp.edit().putBoolean("accurate", v).apply(); }
+    /** Claude.FAST / BALANCED / BEST */
+    @Override
+    public int quality() { return sp.getInt("quality", Claude.BALANCED); }
+    void setQuality(int v) { sp.edit().putInt("quality", v).apply(); }
+
+    @Override
+    public String system(boolean fromPersian) {
+        return Prompts.system(fromPersian, tone(), current(), glossary(), true);
+    }
+
+    /** Words the recognizer should expect. */
+    java.util.ArrayList<String> hints(boolean persian) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        for (String w : glossary().split("[,،;\\n=]")) {
+            Boolean p = Script.isPersian(w);
+            if (p != null && p == persian) out.add(w.trim());
+        }
+        for (String[] t : current().terms) out.add(t[persian ? 0 : 1]);
+        return out;
+    }
 
     int tone() { return sp.getInt("tone", Scenarios.TOP); }
     void setTone(int v) { sp.edit().putInt("tone", v).apply(); }
@@ -32,13 +50,15 @@ final class Prefs {
     String glossary() { return sp.getString("glossary", "").trim(); }
     void setGlossary(String v) { sp.edit().putString("glossary", v.trim()).apply(); }
 
-    boolean autoSpeak() { return sp.getBoolean("auto_speak", true); }
+    @Override
+    public boolean autoSpeak() { return sp.getBoolean("auto_speak", true); }
     void setAutoSpeak(boolean v) { sp.edit().putBoolean("auto_speak", v).apply(); }
 
     boolean showEnglish() { return sp.getBoolean("show_english", true); }
     void setShowEnglish(boolean v) { sp.edit().putBoolean("show_english", v).apply(); }
 
     /** Extra wait after the speaker pauses, in case they continue. */
-    int pauseMs() { return sp.getInt("pause_ms2", 900); }
+    @Override
+    public long pauseMs() { return sp.getInt("pause_ms2", 900); }
     void setPauseMs(int v) { sp.edit().putInt("pause_ms2", v).apply(); }
 }

@@ -1,0 +1,168 @@
+package com.pol.translator;
+
+import static org.junit.Assert.assertTrue;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.os.SystemClock;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
+
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/** The whole app on a device: fake ears, a fake Claude server, the real screens and the real voice. */
+@RunWith(AndroidJUnit4.class)
+public class AppTest {
+    private final Instrumentation ins = InstrumentationRegistry.getInstrumentation();
+    private final List<String> requests = new CopyOnWriteArrayList<>();
+    private Activity app;
+
+    @Test
+    public void autoConversation() throws Exception {
+        Context ctx = ins.getTargetContext();
+        ins.getUiAutomation().grantRuntimePermission(ctx.getPackageName(), Manifest.permission.RECORD_AUDIO);
+        ins.getUiAutomation().grantRuntimePermission(ins.getContext().getPackageName(), Manifest.permission.RECORD_AUDIO);
+        PhoneEars.only = new ComponentName(ins.getContext().getPackageName(), FakeEarsService.class.getName());
+        Claude.base = "http://127.0.0.1:" + serve();
+        new Prefs(ctx).setClaudeKey("sk-ant-test");
+
+        app = ins.startActivitySync(new Intent(ctx, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SystemClock.sleep(2500);
+        shot("1-start");
+        click("گفتگوی خودکار");
+        waitFor("안녕하십니까. 좋은 하루 보내고 계십니까?", 15000);
+        shot("2-persian");
+        waitFor("سلام. از دیدارتان خوشوقتم.", 40000);
+        waitFor("Hello. Nice to meet you.", 5000);
+        shot("3-both");
+        assertTrue("alternatives are sent", requests.toString().contains("بخیل"));
+        click("توقف");
+        click("رو‌در‌رو");
+        SystemClock.sleep(500);
+        shot("4-face");
+        click("بستن ✕");
+        click("نوشتاری");
+        shot("5-typed");
+        click("تنظیمات");
+        SystemClock.sleep(500);
+        click("🔍 بررسی کلید، تشخیص گفتار و صدای گوشی");
+        SystemClock.sleep(2000);
+        shot("6-settings");
+        View check = find(app.getWindow().getDecorView(), "🔍 بررسی کلید، تشخیص گفتار و صدای گوشی");
+        ins.runOnMainSync(() -> ((View) check.getParent().getParent()).scrollBy(0, 5000));
+        SystemClock.sleep(500);
+        shot("7-settings-end");
+    }
+
+    private int serve() throws Exception {
+        ServerSocket server = new ServerSocket(0, 20, InetAddress.getByName("127.0.0.1"));
+        Thread t = new Thread(() -> {
+            while (true) {
+                try {
+                    Socket s = server.accept();
+                    new Thread(() -> answer(s)).start();
+                } catch (Exception e) {
+                    return;
+                }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        return server.getLocalPort();
+    }
+
+    private void answer(Socket s) {
+        try (Socket c = s) {
+            BufferedReader in = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.ISO_8859_1));
+            String first = in.readLine(), line;
+            int length = 0;
+            while ((line = in.readLine()) != null && !line.isEmpty()) {
+                if (line.toLowerCase().startsWith("content-length:")) length = Integer.parseInt(line.substring(15).trim());
+            }
+            char[] raw = new char[length];
+            for (int n = 0; n < length; ) n += in.read(raw, n, length - n);
+            String body = new String(new String(raw).getBytes(StandardCharsets.ISO_8859_1), StandardCharsets.UTF_8);
+            OutputStream out = c.getOutputStream();
+            if (first == null || !first.startsWith("POST")) {
+                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes());
+                return;
+            }
+            requests.add(body);
+            boolean fa = body.contains("Utterance (Persian)");
+            String[] parts = fa
+                    ? new String[]{"<status>ok</status><t>안녕하십니까. ", "좋은 하루 보내고 계십니까?</t>", "<en>Hello. Are you having a good day?</en><src>سلام، وقت بخیر.</src>"}
+                    : new String[]{"<status>ok</status><t>سلام. ", "از دیدارتان خوشوقتم.</t>", "<en>Hello. Nice to meet you.</en><src>네, 안녕하십니까. 반갑습니다.</src>"};
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".getBytes());
+            for (String p : parts) {
+                Thread.sleep(150);
+                out.write(("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\""
+                        + p + "\"}}\n\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+            out.write("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".getBytes());
+        } catch (Exception ignored) {
+        }
+    }
+
+    private TextView find(View v, String text) {
+        if (v.getVisibility() != View.VISIBLE) return null;
+        if (v instanceof TextView && ((TextView) v).getText().toString().equals(text)) return (TextView) v;
+        if (v instanceof ViewGroup) {
+            for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) {
+                TextView f = find(((ViewGroup) v).getChildAt(i), text);
+                if (f != null) return f;
+            }
+        }
+        return null;
+    }
+
+    private void click(String text) {
+        TextView t = find(app.getWindow().getDecorView(), text);
+        assertTrue("on screen: " + text, t != null);
+        ins.runOnMainSync(t::performClick);
+        ins.waitForIdleSync();
+    }
+
+    private void waitFor(String text, long ms) throws Exception {
+        long end = SystemClock.elapsedRealtime() + ms;
+        while (SystemClock.elapsedRealtime() < end) {
+            boolean[] seen = {false};
+            ins.runOnMainSync(() -> seen[0] = find(app.getWindow().getDecorView(), text) != null);
+            if (seen[0]) return;
+            SystemClock.sleep(100);
+        }
+        shot("failed");
+        throw new AssertionError("never appeared: " + text + "; requests: " + requests.size());
+    }
+
+    private void shot(String name) throws Exception {
+        SystemClock.sleep(400);
+        Bitmap b = ins.getUiAutomation().takeScreenshot();
+        if (b == null) return;
+        try (FileOutputStream o = new FileOutputStream(new File(ins.getTargetContext().getExternalFilesDir(null), name + ".png"))) {
+            b.compress(Bitmap.CompressFormat.PNG, 100, o);
+        }
+    }
+}
