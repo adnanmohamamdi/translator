@@ -1,0 +1,3 @@
+- `Vazirmatn-OFL.txt`: the Vazirmatn font (SIL Open Font License).
+- `app/src/main/assets/language_id.onnx`: encoder of OpenAI Whisper tiny (MIT licence), with a classifier trained by `tools/train_language_id.py` on public speech corpora (FLEURS, Zeroth-Korean, Common Voice, YODAS and others).
+- Test clips in `app/src/androidTest/assets`: FLEURS (Google, CC BY 4.0).
