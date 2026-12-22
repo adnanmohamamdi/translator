@@ -152,4 +152,9 @@ final class Look {
     static Drawable ripple(Drawable d) {
         return new RippleDrawable(ColorStateList.valueOf(0x2EFFFFFF), d, d);
     }
+
+    /** Android breaks Korean lines inside words; invisible joiners keep each word together. */
+    static String words(String s) {
+        return s.replaceAll("(?<=[\\uAC00-\\uD7A3])(?=[\\uAC00-\\uD7A3.?!,])", "\u2060");
+    }
 }

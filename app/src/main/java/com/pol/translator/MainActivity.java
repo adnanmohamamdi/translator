@@ -157,10 +157,10 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         LinearLayout page = ui.column();
 
         LinearLayout head = ui.row();
-        head.setPadding(ui.dp(20), ui.dp(12), ui.dp(10), 0);
+        head.setPaddingRelative(ui.dp(20), ui.dp(12), ui.dp(10), 0);
         head.addView(ui.title("پُل", 28));
         TextView ko = ui.text("다리", 15, Look.MUTED);
-        ko.setPadding(ui.dp(8), ui.dp(8), 0, 0);
+        ko.setPaddingRelative(ui.dp(8), ui.dp(8), 0, 0);
         head.addView(ko);
         head.addView(new View(this), ui.grow(1));
         head.addView(ui.iconButton(R.drawable.ic_book, Look.TEXT, 46, "جمله‌های آماده", this::showPhrases), ui.size(46, 46));
@@ -169,9 +169,9 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         page.addView(head);
 
         LinearLayout sub = ui.row();
-        sub.setPadding(ui.dp(20), ui.dp(2), ui.dp(20), ui.dp(6));
+        sub.setPaddingRelative(ui.dp(20), ui.dp(2), ui.dp(20), ui.dp(6));
         LinearLayout where = ui.row();
-        where.setPadding(ui.dp(14), ui.dp(5), ui.dp(8), ui.dp(5));
+        where.setPaddingRelative(ui.dp(14), ui.dp(5), ui.dp(8), ui.dp(5));
         where.setBackground(Look.ripple(ui.round(0x14F4EFE6, 18, 0)));
         place = ui.strong("", 13, Look.TEXT);
         where.addView(place);
@@ -182,7 +182,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         markPlace();
 
         banner = ui.text("", 13, Look.WARN);
-        banner.setPadding(ui.dp(20), 0, ui.dp(20), ui.dp(6));
+        banner.setPaddingRelative(ui.dp(20), 0, ui.dp(20), ui.dp(6));
         banner.setVisibility(View.GONE);
         banner.setOnClickListener(v -> show(2));
         page.addView(banner);
@@ -193,7 +193,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         scroll.setFadingEdgeLength(ui.dp(28));
         scroll.setVerticalScrollBarEnabled(false);
         list = ui.column();
-        list.setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(12));
+        list.setPaddingRelative(ui.dp(16), 0, ui.dp(16), ui.dp(12));
         empty = ui.column();
         empty.setGravity(Gravity.CENTER);
         empty.addView(new Bridge(this), ui.size(-1, 210));
@@ -202,11 +202,11 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         empty.addView(hello, ui.full(4));
         TextView how = ui.text("دکمهٔ وسط را بزنید. حرف هر نفر که تمام شد، ترجمه‌اش خوانده می‌شود.", 14, Look.MUTED);
         how.setGravity(Gravity.CENTER);
-        how.setPadding(ui.dp(24), ui.dp(4), ui.dp(24), ui.dp(16));
+        how.setPaddingRelative(ui.dp(24), ui.dp(4), ui.dp(24), ui.dp(16));
         empty.addView(how);
         list.addView(empty, new LinearLayout.LayoutParams(-1, 0, 1));
         live = ui.column();
-        live.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10));
+        live.setPaddingRelative(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10));
         liveText = ui.text("", 17, Look.TEXT);
         live.addView(liveText);
         live.setVisibility(View.GONE);
@@ -219,7 +219,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         status = ui.strong("", 14, Look.MUTED);
         line.addView(status);
         turnChip = ui.strong("تعویض نوبت", 13, Look.TEXT);
-        turnChip.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4));
+        turnChip.setPaddingRelative(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4));
         turnChip.setBackground(Look.ripple(ui.round(0x1FF4EFE6, 14, 0)));
         turnChip.setOnClickListener(v -> talk.flip());
         LinearLayout.LayoutParams tp = ui.size(-2, -2);
@@ -250,7 +250,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         mic.setBackground(Look.ripple(ui.round(color & 0x24FFFFFF, 29, color & 0x66FFFFFF)));
         box.addView(mic, ui.size(58, 58));
         name.setGravity(Gravity.CENTER);
-        name.setPadding(0, ui.dp(6), 0, 0);
+        name.setPaddingRelative(0, ui.dp(6), 0, 0);
         box.addView(name);
         box.setContentDescription(label);
         box.setTag(mic);
@@ -261,7 +261,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
 
     private View buildTabs() {
         LinearLayout bar = ui.row();
-        bar.setPadding(ui.dp(24), ui.dp(4), ui.dp(24), ui.dp(8));
+        bar.setPaddingRelative(ui.dp(24), ui.dp(4), ui.dp(24), ui.dp(8));
         String[] names = {"گفتگو", "نوشتاری", "تنظیمات"};
         int[] icons = {R.drawable.ic_chat, R.drawable.ic_keyboard, R.drawable.ic_tune};
         for (int i = 0; i < 3; i++) {
@@ -271,7 +271,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
             tabIcons[i] = ui.icon(icons[i], Look.MUTED, 22);
             t.addView(tabIcons[i], ui.size(22, 22));
             tabNames[i] = ui.strong(names[i], 13, Look.TEXT);
-            tabNames[i].setPadding(ui.dp(8), 0, 0, 0);
+            tabNames[i].setPaddingRelative(ui.dp(8), 0, 0, 0);
             t.addView(tabNames[i]);
             t.setOnClickListener(v -> show(page));
             t.setContentDescription(names[i]);
@@ -316,7 +316,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         faceAuto.setOnClickListener(v -> tap(Conversation.AUTO));
         middle.addView(faceAuto, ui.size(190, 46));
         middle.addView(ui.iconButton(R.drawable.ic_close, Look.TEXT, 46, "بستن", () -> face.setVisibility(View.GONE)), ui.size(46, 46));
-        middle.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        middle.setPaddingRelative(0, ui.dp(8), 0, ui.dp(8));
         face.addView(middle);
         face.addView(half(faceBottom, faceFa, Look.FA_BG), new LinearLayout.LayoutParams(-1, 0, 1));
         return face;
@@ -333,7 +333,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
 
     private LinearLayout half(TextView words, TextView mic, int color) {
         LinearLayout h = ui.column();
-        h.setPadding(ui.dp(22), ui.dp(16), ui.dp(22), ui.dp(18));
+        h.setPaddingRelative(ui.dp(22), ui.dp(16), ui.dp(22), ui.dp(18));
         h.setBackground(ui.round(color, 32, 0));
         words.setGravity(Gravity.CENTER);
         ScrollView s = new ScrollView(this);
@@ -351,7 +351,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
     private View buildType() {
         ScrollView s = new ScrollView(this);
         LinearLayout page = ui.column();
-        page.setPadding(ui.dp(20), ui.dp(14), ui.dp(20), ui.dp(20));
+        page.setPaddingRelative(ui.dp(20), ui.dp(14), ui.dp(20), ui.dp(20));
         page.addView(ui.title("ترجمهٔ نوشتاری", 24));
         EditText in = ui.field("متن فارسی یا کره‌ای را بنویسید یا بچسبانید…", "");
         in.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
@@ -362,7 +362,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         page.addView(in, ui.full(12));
 
         LinearLayout result = ui.column();
-        result.setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(8));
+        result.setPaddingRelative(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(8));
         result.setVisibility(View.GONE);
         TextView out = ui.text("", 22, Look.TEXT);
         out.setTextIsSelectable(true);
@@ -427,7 +427,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         ScrollView s = new ScrollView(this);
         s.setVerticalScrollBarEnabled(false);
         LinearLayout page = ui.column();
-        page.setPadding(ui.dp(20), ui.dp(14), ui.dp(20), ui.dp(24));
+        page.setPaddingRelative(ui.dp(20), ui.dp(14), ui.dp(20), ui.dp(24));
         page.addView(ui.title("تنظیمات", 24));
 
         LinearLayout engine = section(page, "موتور ترجمه");
@@ -518,7 +518,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
 
     private LinearLayout section(LinearLayout page, String name) {
         LinearLayout box = ui.column();
-        box.setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(18));
+        box.setPaddingRelative(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(18));
         box.setBackground(ui.round(Look.RAISED, 24, Look.LINE));
         box.addView(ui.title(name, 16));
         page.addView(box, ui.full(14));
@@ -534,7 +534,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
 
     private TextView link(String s, Runnable tap) {
         TextView t = ui.strong(s, 15, Look.FA);
-        t.setPadding(0, ui.dp(9), 0, ui.dp(9));
+        t.setPaddingRelative(0, ui.dp(9), 0, ui.dp(9));
         t.setOnClickListener(v -> tap.run());
         return t;
     }
@@ -550,7 +550,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
     private View choices(String[] names, int selected, Picked p) {
         LinearLayout bar = ui.row();
         int pad = ui.dp(4);
-        bar.setPadding(pad, pad, pad, pad);
+        bar.setPaddingRelative(pad, pad, pad, pad);
         bar.setBackground(ui.round(Look.INK, 18, 0));
         TextView[] all = new TextView[names.length];
         Picked mark = k -> {
@@ -617,7 +617,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         Dialog d = new Dialog(this, R.style.Sheet);
         LinearLayout box = ui.column();
         box.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        box.setPadding(ui.dp(22), ui.dp(12), ui.dp(22), ui.dp(26));
+        box.setPaddingRelative(ui.dp(22), ui.dp(12), ui.dp(22), ui.dp(26));
         box.setBackground(ui.round(Look.RAISED, 30, Look.LINE));
         View grip = new View(this);
         grip.setBackground(ui.round(0x33F4EFE6, 2, 0));
@@ -643,12 +643,12 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
                 final int k = i;
                 String[] n = Scenarios.ALL[i].name.split("  ");
                 LinearLayout r = ui.row();
-                r.setPadding(ui.dp(14), 0, ui.dp(14), 0);
+                r.setPaddingRelative(ui.dp(14), 0, ui.dp(14), 0);
                 boolean on = k == prefs.scenario();
                 r.setBackground(Look.ripple(ui.round(on ? 0x1FF4EFE6 : 0, 16, 0)));
                 r.addView(ui.strong(n[0], 16, Look.TEXT));
                 TextView ko = ui.text(n[1], 13, Look.MUTED);
-                ko.setPadding(ui.dp(10), 0, 0, 0);
+                ko.setPaddingRelative(ui.dp(10), 0, 0, 0);
                 r.addView(ko, ui.grow(-2));
                 if (on) r.addView(ui.icon(R.drawable.ic_check, Look.FA, 22), ui.size(22, 22));
                 r.setOnClickListener(v -> {
@@ -673,10 +673,10 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         sheet("جمله‌های آماده: " + sc.name.split("  ")[0], (box, d) -> {
             for (String[] p : sc.phrases) {
                 LinearLayout r = ui.column();
-                r.setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9));
+                r.setPaddingRelative(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9));
                 r.setBackground(Look.ripple(ui.round(Look.FA_BG, 18, 0)));
                 r.addView(ui.text(p[0], 14, Look.MUTED));
-                r.addView(ui.strong(p[1], 17, Look.TEXT));
+                r.addView(ui.strong(Look.words(p[1]), 17, Look.TEXT));
                 r.setOnClickListener(v -> {
                     d.dismiss();
                     talk.stop();
@@ -758,7 +758,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
             }
             TextView skip = ui.strong("فعلاً بدون کلید، نوبتی گفتگو می‌کنیم", 14, Look.MUTED);
             skip.setGravity(Gravity.CENTER);
-            skip.setPadding(0, ui.dp(16), 0, 0);
+            skip.setPaddingRelative(0, ui.dp(16), 0, 0);
             skip.setOnClickListener(v -> {
                 d.dismiss();
                 prefs.setTurnsAccepted();
@@ -888,7 +888,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         live.setVisibility(View.GONE);
         Card k = new Card();
         LinearLayout card = ui.column();
-        card.setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(6));
+        card.setPaddingRelative(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(6));
         card.setBackground(ui.bubble(t.persian));
         k.root = card;
         k.src = ui.text("", 14, Look.MUTED);
@@ -927,12 +927,12 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         if (!(t.view instanceof Card)) return;
         Card k = (Card) t.view;
         live.setVisibility(View.GONE);
-        k.src.setText(t.shownSource());
+        k.src.setText(Look.words(t.shownSource()));
         boolean ok = t.ready && (t.status == Reply.OK || t.status == Reply.ROUGH);
         String shown = t.failed ? (t.translation.isEmpty() ? "" : t.translation + "\n") + t.error + "\nبرای تلاش دوباره اینجا بزنید"
                 : t.ready && !ok ? "زبان یا جمله درست شنیده نشد؛ لطفاً دوباره بفرمایید.\n잘 들리지 않았습니다. 다시 말씀해 주십시오."
                 : t.translation.isEmpty() ? "…" : t.translation;
-        k.dst.setText(shown);
+        k.dst.setText(Look.words(shown));
         k.dst.setTextSize(t.failed || t.ready && !ok ? 15 : shown.length() > 220 ? 18 : 21);
         k.dst.setTextColor(t.failed ? Look.WARN : Look.TEXT);
         k.dst.setAlpha(ok || t.failed ? 1f : 0.7f);
@@ -944,8 +944,8 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         k.words.setText(words);
         k.words.setVisibility(words.isEmpty() ? View.GONE : View.VISIBLE);
         if (ok) {
-            (t.persian ? faceTop : faceBottom).setText(t.translation);
-            (t.persian ? faceBottom : faceTop).setText(t.shownSource());
+            (t.persian ? faceTop : faceBottom).setText(Look.words(t.translation));
+            (t.persian ? faceBottom : faceTop).setText(Look.words(t.shownSource()));
         } else if (t.ready) {
             faceTop.setText("다시 말씀해 주십시오.");
             faceBottom.setText("لطفاً دوباره بفرمایید.");
@@ -967,9 +967,9 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
     /** One translation over the whole screen, to show to the other person. */
     private void enlarge(Conversation.Turn t) {
         Dialog d = new Dialog(this, R.style.Sheet);
-        TextView v = ui.title(t.translation, t.translation.length() > 120 ? 26 : 38);
+        TextView v = ui.title(Look.words(t.translation), t.translation.length() > 120 ? 26 : 38);
         v.setGravity(Gravity.CENTER);
-        v.setPadding(ui.dp(28), ui.dp(40), ui.dp(28), ui.dp(40));
+        v.setPaddingRelative(ui.dp(28), ui.dp(40), ui.dp(28), ui.dp(40));
         ScrollView s = new ScrollView(this);
         s.setFillViewport(true);
         s.setBackgroundColor(t.persian ? Look.FA_BG : Look.KO_BG);
