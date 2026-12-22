@@ -3,6 +3,8 @@ package com.pol.translator;
 /** Claude's answer: status, then the translation, then the check line and the corrected transcript. */
 final class Reply {
     static final int OK = 0, WRONG = 1, UNCLEAR = 2;
+    /** Usable, but a rough offline translation: shown with a warning, not read aloud by itself. */
+    static final int ROUGH = 3;
 
     /** Text of a finished tag, or null while it is still arriving. */
     static String done(CharSequence all, String tag) {

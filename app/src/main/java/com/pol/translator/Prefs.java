@@ -4,7 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /** User settings, saved on the phone. */
-final class Prefs implements Conversation.Settings, Claude.Access, PhoneTranslator.Tone {
+final class Prefs implements Conversation.Settings, Claude.Access, OnlineTranslator.Options {
     private final SharedPreferences sp;
 
     Prefs(Context c) {
@@ -40,7 +40,12 @@ final class Prefs implements Conversation.Settings, Claude.Access, PhoneTranslat
         return out;
     }
 
-    /** false: the phone's own free translator, no key needed */
+    /** Optional: raises the free online translator's daily limit tenfold. */
+    @Override
+    public String email() { return sp.getString("email", "").trim(); }
+    void setEmail(String v) { sp.edit().putString("email", v.trim()).apply(); }
+
+    /** false: the free online translator, no key needed */
     boolean usesClaude() { return sp.getBoolean("use_claude", false); }
     void setUsesClaude(boolean v) { sp.edit().putBoolean("use_claude", v).apply(); }
 
@@ -59,7 +64,8 @@ final class Prefs implements Conversation.Settings, Claude.Access, PhoneTranslat
     public boolean autoSpeak() { return sp.getBoolean("auto_speak", true); }
     void setAutoSpeak(boolean v) { sp.edit().putBoolean("auto_speak", v).apply(); }
 
-    boolean showEnglish() { return sp.getBoolean("show_english", true); }
+    @Override
+    public boolean showEnglish() { return sp.getBoolean("show_english", true); }
     void setShowEnglish(boolean v) { sp.edit().putBoolean("show_english", v).apply(); }
 
     /** Extra wait after the speaker pauses, in case they continue. */

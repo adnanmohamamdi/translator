@@ -2,14 +2,15 @@ package com.pol.translator;
 
 import com.google.android.gms.tasks.Task;
 import com.google.android.gms.tasks.Tasks;
+import com.google.mlkit.common.model.DownloadConditions;
 import com.google.mlkit.nl.translate.TranslateLanguage;
 import com.google.mlkit.nl.translate.Translation;
 import com.google.mlkit.nl.translate.Translator;
 import com.google.mlkit.nl.translate.TranslatorOptions;
 
 /**
- * Google's translator on the phone itself: free, no key, works offline after one download.
- * It goes through English, which is also shown as the check line.
+ * Google's translator on the phone itself, for when there is no internet. It goes through English
+ * and makes serious mistakes, so its results are marked.
  */
 final class PhoneTranslator implements Conversation.Translator {
 
@@ -21,7 +22,6 @@ final class PhoneTranslator implements Conversation.Translator {
         int tone();
     }
 
-    private final Status status;
     private final Tone tone;
     private final Translator faEn = client(TranslateLanguage.PERSIAN, TranslateLanguage.ENGLISH);
     private final Translator enKo = client(TranslateLanguage.ENGLISH, TranslateLanguage.KOREAN);
@@ -29,24 +29,24 @@ final class PhoneTranslator implements Conversation.Translator {
     private final Translator enFa = client(TranslateLanguage.ENGLISH, TranslateLanguage.PERSIAN);
     private Task<Void> download;
 
-    PhoneTranslator(Tone tone, Status status) {
+    PhoneTranslator(Tone tone) {
         this.tone = tone;
-        this.status = status;
     }
 
     private static Translator client(String from, String to) {
         return Translation.getClient(new TranslatorOptions.Builder().setSourceLanguage(from).setTargetLanguage(to).build());
     }
 
-    /** Downloads the language models once; does nothing if they are there. */
-    Task<Void> prepare() {
-        if (download != null && (!download.isComplete() || download.isSuccessful())) return download;
-        status.onStatus("⬇️ آماده‌سازی مترجم گوشی؛ بار اول دانلود می‌شود (حدود ۶۰ مگابایت)…");
-        download = Tasks.whenAll(faEn.downloadModelIfNeeded(), enKo.downloadModelIfNeeded(),
-                koEn.downloadModelIfNeeded(), enFa.downloadModelIfNeeded());
-        download.addOnSuccessListener(v -> status.onStatus(""));
-        download.addOnFailureListener(e -> status.onStatus("✗ مترجم گوشی دانلود نشد. اینترنت را وصل کنید و اینجا بزنید."));
-        return download;
+    /** Downloads the language models once, over Wi-Fi; does nothing if they are there. */
+    void prepare() {
+        if (download != null && (!download.isComplete() || download.isSuccessful())) return;
+        DownloadConditions wifi = new DownloadConditions.Builder().requireWifi().build();
+        download = Tasks.whenAll(faEn.downloadModelIfNeeded(wifi), enKo.downloadModelIfNeeded(wifi),
+                koEn.downloadModelIfNeeded(wifi), enFa.downloadModelIfNeeded(wifi));
+    }
+
+    boolean ready() {
+        return download != null && download.isSuccessful();
     }
 
     @Override
@@ -61,7 +61,7 @@ final class PhoneTranslator implements Conversation.Translator {
         }
         Translator first = fromPersian ? faEn : koEn, second = fromPersian ? enKo : enFa;
         String[] english = {""};
-        prepare().onSuccessTask(v -> first.translate(Phrasebook.prepare(text, fromPersian)))
+        first.translate(Phrasebook.prepare(text, fromPersian))
                 .onSuccessTask(en -> {
                     english[0] = en;
                     return known != null ? Tasks.forResult(known) : second.translate(en);
@@ -69,14 +69,14 @@ final class PhoneTranslator implements Conversation.Translator {
                 .addOnSuccessListener(out -> {
                     if (over[0]) return;
                     if (known == null) {
-                        cb.onTranslation(out.trim().isEmpty() ? Reply.UNCLEAR : Reply.OK,
+                        cb.onTranslation(out.trim().isEmpty() ? Reply.UNCLEAR : Reply.ROUGH,
                                 fromPersian && tone.tone() == Scenarios.TOP ? Phrasebook.formal(out) : out);
                     }
-                    cb.onDetails(english[0], "");
+                    cb.onDetails((known == null ? "⚠ آفلاین و کم‌دقت · " : "") + english[0], "");
                 })
                 .addOnFailureListener(e -> {
                     if (!over[0] && known == null) {
-                        cb.onError("مترجم گوشی هنوز آماده نیست؛ اینترنت را وصل کنید تا یک بار دانلود شود");
+                        cb.onError("ترجمه انجام نشد؛ اینترنت را بررسی کنید");
                     }
                 });
         return () -> over[0] = true;

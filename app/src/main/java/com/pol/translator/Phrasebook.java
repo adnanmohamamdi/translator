@@ -136,6 +136,24 @@ final class Phrasebook {
         return s.matches(".*[.؟!]$") ? s : s + (asks ? "؟" : ".");
     }
 
+    /** Cuts long speech into parts of at most max UTF-8 bytes, at sentence ends or spaces. */
+    static java.util.List<String> split(String text, int max) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        StringBuilder part = new StringBuilder();
+        for (String w : text.trim().split("\\s+")) {
+            int size = (part + " " + w).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            boolean sentence = part.length() > 0 && ".?!؟".indexOf(part.charAt(part.length() - 1)) >= 0 && size > max / 2;
+            if (part.length() > 0 && (size > max || sentence)) {
+                out.add(part.toString());
+                part.setLength(0);
+            }
+            if (part.length() > 0) part.append(' ');
+            part.append(w);
+        }
+        if (part.length() > 0) out.add(part.toString());
+        return out;
+    }
+
     // ---------------------------------------------------------------- Korean speech level
 
     /** Turns polite 해요체 endings into 하십시오체, only where that is certain. */
@@ -163,9 +181,18 @@ final class Phrasebook {
         String[][] fixed = {
                 {"이에요", "입니" + da}, {"이예요", "입니" + da}, {"예요", "입니" + da}, {"아니에요", "아닙니" + da},
                 {"해요", "합니" + da}, {"돼요", "됩니" + da}, {"되요", "됩니" + da},
-                {"할게요", "하겠습니다"}, {"드릴게요", "드리겠습니다"}, {"네요", "습니다"},
+                {"할게요", "하겠습니다"}, {"드릴게요", "드리겠습니다"},
         };
         if (s.endsWith("아니에요")) return s.substring(0, s.length() - 4) + "아닙니" + da;
+        String[][] asks = {{"한가요", "합니까"}, {"인가요", "입니까"}, {"하나요", "합니까"}, {"되나요", "됩니까"}, {"건가요", "겁니까"}};
+        if (q) {
+            for (String[] f : asks) if (s.endsWith(f[0])) return s.substring(0, s.length() - f[0].length()) + f[1];
+            if (s.endsWith("나요") && s.length() > 2) {
+                char c = s.charAt(s.length() - 3);
+                int tail = c >= 0xAC00 && c <= 0xD7A3 ? (c - 0xAC00) % 28 : 0;
+                if (tail != 0 && tail != 8) return s.substring(0, s.length() - 2) + "습니까";
+            }
+        }
         if (s.endsWith("네요")) return s;                              // an exclamation: leave it
         if (s.endsWith("세요")) {
             String stem = s.substring(0, s.length() - 2);

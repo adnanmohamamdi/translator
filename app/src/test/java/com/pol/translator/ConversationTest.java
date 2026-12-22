@@ -188,6 +188,16 @@ public class ConversationTest {
     }
 
     @Test
+    public void aRoughOfflineTranslationIsNotReadAloud() {
+        c.start(Conversation.AUTO);
+        hear("سلام");
+        pass(900);
+        call().onTranslation(Reply.ROUGH, "안녕");
+        assertEquals("listen ko", did());
+        assertFalse(log.toString().contains("say"));
+    }
+
+    @Test
     public void withoutAPersianVoiceTheConversationGoesOn() {
         persianVoice = false;
         c.start(Conversation.AUTO);

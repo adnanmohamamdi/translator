@@ -384,6 +384,7 @@ final class Conversation {
                 if (mode == AUTO && queue.isEmpty()) expectPersian = h.persian;      // the same person tries again
                 continue;
             }
+            if (h.status == Reply.ROUGH) continue;
             if (h.status != Reply.OK) {
                 // Unclear: the same person repeats. Wrong language: it was the other person (already expected).
                 if (mode == AUTO && queue.isEmpty()) expectPersian = (h.status == Reply.UNCLEAR) == h.persian;

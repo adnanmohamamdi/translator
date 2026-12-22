@@ -24,6 +24,16 @@ public class PhrasebookTest {
     }
 
     @Test
+    public void longSpeechIsCutAtSpacesAndNothingIsLost() {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < 120; i++) b.append("دانشگاه ");
+        java.util.List<String> parts = Phrasebook.split(b.toString(), 480);
+        assertTrue(parts.size() > 2);
+        for (String p : parts) assertTrue(p.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 480);
+        assertEquals(b.toString().trim(), String.join(" ", parts));
+    }
+
+    @Test
     public void raisesTheSpeechLevelOnlyWhenCertain() {
         assertEquals("저는 학생입니다.", Phrasebook.formal("나는 학생이에요."));
         assertEquals("시간이 있습니까?", Phrasebook.formal("시간이 있어요?"));
@@ -32,6 +42,8 @@ public class PhrasebookTest {
         assertEquals("저는 알아요.", Phrasebook.formal("저는 알아요."));
         assertEquals("안녕하십니까?", Phrasebook.formal("안녕하세요?"));
         assertEquals("제 이름은 아드난입니다.", Phrasebook.formal("내 이름은 아드난입니다."));
+        assertEquals("어떤 서류가 필요합니까?", Phrasebook.formal("어떤 서류가 필요한가요?"));
+        assertEquals("시간이 있습니까?", Phrasebook.formal("시간이 있나요?"));
         assertEquals("아닙니다.", Phrasebook.formal("아니에요."));
     }
 }
