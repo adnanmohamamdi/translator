@@ -4,11 +4,11 @@ permissions: {contents: write}
 jobs:
   train:
     runs-on: ubuntu-latest
-    timeout-minutes: 80
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
       - run: |
-          pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu; pip install -q soundfile datasets numpy
+          pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu; pip install -q soundfile datasets numpy transformers onnx onnxruntime requests
           mkdir out; python3 train.py 2>&1 | tee out/run.txt
       - if: always()
         run: |

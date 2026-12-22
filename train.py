@@ -27,31 +27,38 @@ def hf(name,config,split,n):
         print('ok',name,len(out),flush=True); return out
     except Exception as e:
         print('no',name,repr(e)[:200],flush=True); return []
-# features: 40 log-mel bands, 25 ms Hann window in a 512 FFT, 10 ms step, mean removed per band
-def melbank():
-    m=lambda f:2595*math.log10(1+f/700); im=lambda x:700*(10**(x/2595)-1)
-    p=[im(m(100)+(m(7000)-m(100))*i/41) for i in range(42)]; B=np.zeros((40,257),np.float32)
-    for i in range(40):
-        for k in range(257):
-            f=k*SR/512
-            if p[i]<f<=p[i+1]:B[i,k]=(f-p[i])/(p[i+1]-p[i])
-            elif p[i+1]<f<p[i+2]:B[i,k]=(p[i+2]-f)/(p[i+2]-p[i+1])
-    return torch.tensor(B)
-MB=melbank(); WIN=torch.hann_window(400,periodic=False)
-def feats(x):  # batch,samples in int16 scale/32768
-    fr=x.unfold(-1,400,160)*WIN
-    e=torch.fft.rfft(fr,512).abs()**2
-    m=torch.log(e@MB.T+1e-6)
-    return (m-m.mean(1,keepdim=True)).transpose(1,2)
-class Net(nn.Module):
+
+from transformers import WhisperModel
+class Front(nn.Module):  # Whisper log-mel spectrogram as plain convolutions, so the app can feed raw sound
     def __init__(s):
         super().__init__()
-        c=[(40,64,5,2,1),(64,64,3,1,1),(64,96,5,2,1),(96,96,3,1,2),(96,128,3,1,3)]
-        s.c=nn.ModuleList(nn.Conv1d(a,b,k,st,dilation=d) for a,b,k,st,d in c); s.b=nn.ModuleList(nn.BatchNorm1d(b) for _,b,_,_,_ in c)
-        s.o=nn.Linear(256,1); s.d=nn.Dropout(.3)
+        from transformers import WhisperFeatureExtractor
+        fb=torch.tensor(np.array(WhisperFeatureExtractor.from_pretrained('openai/whisper-tiny').mel_filters),dtype=torch.float32)
+        if fb.shape[0]!=80:fb=fb.T
+        s.register_buffer('fb',fb[None]); n=torch.arange(400).float(); w=0.5-0.5*torch.cos(2*math.pi*n/400); k=torch.arange(201).float()[:,None]
+        s.register_buffer('re',(torch.cos(2*math.pi*k*n/400)*w)[:,None]); s.register_buffer('im',(-torch.sin(2*math.pi*k*n/400)*w)[:,None])
     def forward(s,x):
-        for c,b in zip(s.c,s.b):x=F.relu(b(c(x)))
-        m=x.mean(2); v=((x-m.unsqueeze(2))**2).mean(2); return s.o(s.d(torch.cat([m,torch.sqrt(v+1e-5)],1)))[:,0]
+        x=F.pad(x[:,None],(200,200)); r=F.conv1d(x,s.re,stride=160)[:,:,:-1]; i=F.conv1d(x,s.im,stride=160)[:,:,:-1]
+        m=torch.log10(torch.clamp(torch.matmul(s.fb,r*r+i*i),min=1e-10)); m=torch.maximum(m,m.amax((1,2),keepdim=True)-8); return (m+4)/4
+LEN=80000  # 5 s
+class Net(nn.Module):
+    def __init__(s,name):
+        super().__init__(); s.f=Front(); e=WhisperModel.from_pretrained(name,attn_implementation='eager').encoder
+        s.c1,s.c2,s.l,s.n=e.conv1,e.conv2,e.layers,e.layer_norm; s.register_buffer('pos',e.embed_positions.weight[:LEN//320].detach().clone()[None]); d=e.config.d_model
+        for p in s.parameters():p.requires_grad=False
+        s.w=nn.Parameter(torch.zeros(len(s.l)+1)); s.a=nn.Linear(d,1); s.h=nn.Sequential(nn.LayerNorm(2*d),nn.Dropout(.2),nn.Linear(2*d,96),nn.GELU(),nn.Dropout(.2),nn.Linear(96,1))
+        s.train_last=[s.l[-1],s.l[-2]]
+        for m in s.train_last:
+            for p in m.parameters():p.requires_grad=True
+    def forward(s,x):
+        h=F.gelu(s.c2(F.gelu(s.c1(s.f(x))))).transpose(1,2)+s.pos; hs=[h]
+        for l in s.l:
+            h=l(h,None,layer_head_mask=None) if False else l(h,attention_mask=None)
+            h=h[0] if isinstance(h,tuple) else h; hs.append(h)
+        w=torch.softmax(s.w,0); h=sum(w[i]*F.layer_norm(v,v.shape[-1:]) for i,v in enumerate(hs))
+        a=torch.softmax(s.a(h),1); m=(a*h).sum(1); v=(a*(h-m[:,None])**2).sum(1); return s.h(torch.cat([m,torch.sqrt(v+1e-5)],1))[:,0]
+def fix(c):
+    c=c[:LEN]; return np.pad(c,(0,LEN-len(c)))
 def crop(x,n):
     # crop where there is voice
     if len(x)<=n:return np.pad(x,(0,n-len(x)))
@@ -81,26 +88,54 @@ t0=time.time()
 tr={0:fleurs('ko_kr','train',2300),1:fleurs('fa_ir','train',3100)}; te={0:fleurs('ko_kr','test',380),1:fleurs('fa_ir','test',400)}
 print('fleurs',{k:len(v) for k,v in tr.items()},time.time()-t0,flush=True)
 extra={}
+def yodas(sub,n):
+    try:
+        import requests,tarfile
+        L=requests.get('https://huggingface.co/api/datasets/espnet/yodas/tree/main/data/%s/audio?recursive=1'%sub).json(); L=[f for f in L if f['path'].endswith('.tar.gz')]
+        print(sub,[(f['path'],f['size']>>20) for f in L[:4]],len(L),flush=True); out=[]
+        random.Random(3).shuffle(L)
+        for f in L[:3]:
+            r=requests.get('https://huggingface.co/datasets/espnet/yodas/resolve/main/'+f['path'],stream=True); t=tarfile.open(fileobj=r.raw,mode='r|gz'); k=0; got=0; seen={}
+            for m in t:
+                if not m.name.endswith('.wav'):continue
+                v=os.path.basename(m.name)[:11]; seen[v]=seen.get(v,0)+1
+                if seen[v]>4:continue
+                x,sr=sf.read(io.BytesIO(t.extractfile(m).read()),dtype='float32')
+                if len(x)<sr*1.5 or sr!=16000 or np.abs(x).mean()<.004:continue
+                out.append((v,(x[:16000*12]*32767).astype(np.int16))); got+=1
+                if got>=n//3 or time.time()-t0>1500:break
+        print('ok yodas',sub,len(out),len({v for v,_ in out}),flush=True); return out
+    except Exception as e:print('no yodas',sub,repr(e)[:300],flush=True); return []
 extra['ko zeroth']=(0,hf('kresnik/zeroth_korean',None,'test',300))
 extra['ko zeroth2']=(0,hf('Bingsu/zeroth-korean',None,'test',300)) if not extra['ko zeroth'][1] else (0,[])
 for n,c,s in(('mozilla-foundation/common_voice_11_0','fa','test'),('hezarai/common-voice-13-fa',None,'test'),('SeyedAli/Persian-Speech-Dataset',None,'test'),('MohammadGholizadeh/fleurs-farsi',None,'test'),('pourmand1376/asr-farsi-youtube-chunked-10-seconds',None,'val'),('pourmand1376/asr-farsi-youtube-chunked-10-seconds',None,'train')):extra['fa '+n.split('/')[1]+s]=(1,hf(n,c,s,300))
-# half of every other corpus helps training, half stays unseen
+
+ko2=hf('kresnik/zeroth_korean',None,'train',2500)
+for y,sub in((0,'ko000'),(0,'ko100'),(1,'fa000'),(1,'fa100')):
+    z=yodas(sub,1800); vids=sorted({v for v,_ in z}); held=set(vids[::6]); tr[y]+=[x for v,x in z if v not in held]; extra['yodas '+sub]=(y,[x for v,x in z if v in held][:300]*2)
+tr[0]+=ko2
 for k,(y,v) in extra.items():
-    tr[y]+=v[:len(v)//2]*3
-net=Net(); opt=torch.optim.AdamW(net.parameters(),2e-3,weight_decay=1e-2); STEPS=3600; sch=torch.optim.lr_scheduler.OneCycleLR(opt,4e-3,STEPS)
+    if not k.startswith('yodas'):tr[y]+=v[:len(v)//2]*2
+print('train',{k:len(v) for k,v in tr.items()},'%.0fs'%(time.time()-t0),flush=True)
+net=Net(os.environ.get('BASE','openai/whisper-tiny')); STEPS=2600
+enc=[p for m in net.train_last for p in m.parameters()]; head=[net.w,*net.a.parameters(),*net.h.parameters()]
+opt=torch.optim.AdamW([{'params':enc,'lr':3e-5},{'params':head,'lr':1e-3}],weight_decay=1e-2); sch=torch.optim.lr_scheduler.OneCycleLR(opt,[6e-5,2e-3],STEPS)
+RUN=None
+def run1(c):
+    return RUN(c) if RUN else net(torch.tensor(c)[None])[0].item()
 def test(xs,y,sec,noisy=False):
     net.eval(); ok=0
     random.seed(5); np.random.seed(5)
     with torch.no_grad():
         for x in xs:
             c=crop(x,int(sec*SR)); c=aug(c) if noisy else c.astype(np.float32)/32768
-            ok+=int((net(feats(torch.tensor(c)[None]))[0]>0)==bool(y))
+            ok+=int((run1(fix(c))>0)==bool(y))
     net.train(); return ok/max(1,len(xs))
 from concurrent.futures import ProcessPoolExecutor
 def make(seed):
-    random.seed(seed); np.random.seed(seed); n=int(SR*random.choice([1,1.5,2,3,4,6])); X=[];Y=[]
-    for i in range(64):
-        y=i%2; X.append(aug(crop(random.choice(tr[y]),n))); Y.append(y)
+    random.seed(seed); np.random.seed(seed); n=int(SR*random.choice([1,1.5,2,2.5,3,4,5])); X=[];Y=[]
+    for i in range(48):
+        y=i%2; X.append(fix(aug(crop(random.choice(tr[y]),n)))); Y.append(y)
     return np.stack(X),np.array(Y,np.float32)
 log=open('out/log.txt','w')
 def say(*a):
@@ -110,21 +145,25 @@ with ProcessPoolExecutor(3,mp_context=mp.get_context('fork')) as ex:
     torch.set_num_threads(2); run=0; q=[ex.submit(make,i) for i in range(24)]
     for i in range(STEPS):
         X,Y=q.pop(0).result(); q.append(ex.submit(make,1000+i))
-        l=F.binary_cross_entropy_with_logits(net(feats(torch.tensor(X))),torch.tensor(Y)*.98+.01); opt.zero_grad(); l.backward(); nn.utils.clip_grad_norm_(net.parameters(),2); opt.step(); sch.step(); run+=l.item()
-        if i%300==299:say(i+1,'loss %.4f'%(run/300),'%.0fs'%(time.time()-t0));run=0
-        if time.time()-t0>2400:say('time');break
-for sec in(1,1.5,2,3,5):
-    say('%ss'%sec,'fleurs ko %.3f fa %.3f'%(test(te[0],0,sec),test(te[1],1,sec)),'noisy ko %.3f fa %.3f'%(test(te[0],0,sec,True),test(te[1],1,sec,True)),*['%s(%d) %.3f'%(k,len(v)-len(v)//2,test(v[len(v)//2:],y,sec)) for k,(y,v) in extra.items() if v])
-net.eval()
-# export: convolutions with batch norm folded in, float32 little endian
-w=[]
-for c,b in zip(net.c,net.b):
-    s=b.weight/torch.sqrt(b.running_var+b.eps); w+=[(c.weight*s[:,None,None]).detach().numpy(),(c.bias*s+b.bias-b.running_mean*s).detach().numpy()]
-w+=[net.o.weight.detach().numpy(),net.o.bias.detach().numpy()]
-open('out/lid.bin','wb').write(b''.join(a.astype('<f4').tobytes() for a in w))
+        l=F.binary_cross_entropy_with_logits(net(torch.tensor(X)),torch.tensor(Y)*.98+.01); opt.zero_grad(); l.backward(); nn.utils.clip_grad_norm_(net.parameters(),2); opt.step(); sch.step(); run+=l.item()
+        if i%200==199:say(i+1,'loss %.4f'%(run/200),'%.0fs'%(time.time()-t0));run=0
+        if time.time()-t0>int(os.environ.get('MAXS','5400')):say('time');break
+
+def report(tag):
+    say('==',tag)
+    for sec in(1,1.5,2,3,5):
+        say('%ss'%sec,'fleurs ko %.3f fa %.3f'%(test(te[0][::2],0,sec),test(te[1][::2],1,sec)),'noisy ko %.3f fa %.3f'%(test(te[0][::2],0,sec,True),test(te[1][::2],1,sec,True)),*['%s %.3f'%(k,test(v[len(v)//2:],y,sec)) for k,(y,v) in extra.items() if v])
+net.eval(); torch.set_num_threads(4)
+torch.onnx.export(net,torch.zeros(1,LEN),'full.onnx',input_names=['pcm'],output_names=['score'],opset_version=17,dynamo=False)
+import onnxruntime as ort
+from onnxruntime.quantization import quantize_dynamic,QuantType
+quantize_dynamic('full.onnx','out/language_id.onnx',weight_type=QuantType.QInt8,op_types_to_quantize=['MatMul'],per_channel=True)
+o=ort.SessionOptions(); o.intra_op_num_threads=2; S=ort.InferenceSession('out/language_id.onnx',o,providers=['CPUExecutionProvider'])
+RUN=lambda c:float(S.run(None,{'pcm':c[None].astype(np.float32)})[0][0])
+t=time.time(); [RUN(np.zeros(LEN,np.float32)) for _ in range(20)]; say('int8 %.0f ms'%((time.time()-t)*50),os.path.getsize('out/language_id.onnx')>>10,'KB')
+report('int8')
 with open('out/vectors.txt','w') as f:
     for y in(0,1):
         for j in range(3):
-            c=crop(te[y][j*7],int(1.5*SR)); c.astype('<i2').tofile('out/v%d%d.pcm'%(y,j))
-            with torch.no_grad():f.write('v%d%d.pcm %.4f\n'%(y,j,net(feats(torch.tensor(c.astype(np.float32)/32768)[None]))[0].item()))
-say('done %.0fs'%(time.time()-t0),os.path.getsize('out/lid.bin'))
+            c=crop(te[y][j*7],2*SR); c.astype('<i2').tofile('out/v%d%d.pcm'%(y,j)); f.write('v%d%d.pcm %.4f\n'%(y,j,RUN(fix(c.astype(np.float32)/32768))))
+say('done %.0fs'%(time.time()-t0))
