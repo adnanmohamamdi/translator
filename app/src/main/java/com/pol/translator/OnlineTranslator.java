@@ -55,6 +55,7 @@ final class OnlineTranslator implements Conversation.Translator {
             try {
                 String known = Phrasebook.find(text, fromPersian);
                 result = known != null ? known : all(text, from, to);
+                if (known == null && fromPersian && text.contains("استاد")) result = result.replace("선생님", "교수님");
                 if (known == null && fromPersian && options.tone() == Scenarios.TOP) result = Phrasebook.formal(result);
             } catch (Exception e) {
                 boolean quota = e instanceof Quota;

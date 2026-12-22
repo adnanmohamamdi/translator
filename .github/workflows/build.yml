@@ -24,7 +24,8 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           chmod +x gradlew
-          ./gradlew testReleaseUnitTest assembleRelease --no-daemon --stacktrace
+          # Downloading the build tools fails now and then: try twice.
+          ./gradlew testReleaseUnitTest assembleRelease --no-daemon || ./gradlew testReleaseUnitTest assembleRelease --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
