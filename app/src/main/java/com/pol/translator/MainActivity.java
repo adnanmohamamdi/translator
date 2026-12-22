@@ -43,6 +43,8 @@ public class MainActivity extends Activity implements Conversation.Screen {
     private Claude claude;
     private PhoneTranslator phone;
     private OnlineTranslator online;
+    private Gemini gemini;
+    private TextView offer;
     private Conversation.Translator translator;
     private TextView banner;
     private Conversation engine;
@@ -76,12 +78,14 @@ public class MainActivity extends Activity implements Conversation.Screen {
         ears = new PhoneEars(this, prefs::hints, v -> level.push(v));
         Handler clock = new Handler(Looper.getMainLooper());
         phone = new PhoneTranslator(prefs);
-        online = new OnlineTranslator(prefs, phone, m -> {
+        PhoneTranslator.Status note = m -> {
             banner.setText(m);
             banner.setVisibility(m.isEmpty() ? View.GONE : View.VISIBLE);
-        });
+        };
+        online = new OnlineTranslator(prefs, phone, note);
+        gemini = new Gemini(prefs, online, note);
         translator = (fromPersian, text, system, user, cb) ->
-                (prefs.usesClaude() ? claude : online).translate(fromPersian, text, system, user, cb);
+                (prefs.engine() == Prefs.CLAUDE ? claude : prefs.engine() == Prefs.GEMINI ? gemini : online).translate(fromPersian, text, system, user, cb);
         engine = new Conversation(ears, voice, translator, new Conversation.Timer() {
             @Override
             public void in(long ms, Runnable r) {
@@ -145,12 +149,24 @@ public class MainActivity extends Activity implements Conversation.Screen {
         TextView faceBtn = chip("رو‌در‌رو");
         faceBtn.setOnClickListener(v -> face.setVisibility(View.VISIBLE));
         top.addView(faceBtn, gap());
+        TextView clear = chip("🗑");
+        clear.setContentDescription("پاک کردن همهٔ گفتگو");
+        clear.setOnClickListener(v -> askClear());
+        top.addView(clear, gap());
         page.addView(top);
 
         banner = text("", 13, FA1);
         banner.setVisibility(View.GONE);
         banner.setOnClickListener(v -> show(2));
         page.addView(banner, spaced());
+        offer = chip("⚡ کلید رایگان Gemini شما روی گوشی هست. برای ترجمهٔ سریع‌تر و دقیق‌تر اینجا بزنید.");
+        offer.setOnClickListener(v -> {
+            engine.stop();
+            prefs.setEngine(Prefs.GEMINI);
+            recreate();
+        });
+        offer.setVisibility(prefs.engine() == Prefs.FREE && !prefs.geminiKey().isEmpty() ? View.VISIBLE : View.GONE);
+        page.addView(offer, spaced());
 
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
@@ -328,23 +344,31 @@ public class MainActivity extends Activity implements Conversation.Screen {
         page.setPadding(dp(14), dp(8), dp(14), dp(14));
 
         LinearLayout paid = column();
-        paid.setVisibility(prefs.usesClaude() ? View.VISIBLE : View.GONE);
         LinearLayout free = column();
-        free.setVisibility(prefs.usesClaude() ? View.GONE : View.VISIBLE);
         free.addView(text("ایمیل (اختیاری): سهمیهٔ روزانه را از ۵ هزار به ۵۰ هزار حرف می‌رساند", 14, MUTED));
         EditText email = field("name@example.com", prefs.email());
         email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         free.addView(email, spaced());
         TextView who2 = chip("");
-        Runnable engineLabel = () -> who2.setText(prefs.usesClaude() ? "موتور ترجمه: Claude (کلید و اعتبار API لازم دارد)"
-                : "موتور ترجمه: آنلاین رایگان — بدون کلید");
+        LinearLayout google = column();
+        google.addView(text("کلید Gemini (رایگان، بدون کارت بانکی، از aistudio.google.com/apikey)", 14, MUTED));
+        EditText gkey = field("AIza…", prefs.geminiKey());
+        gkey.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        google.addView(gkey, spaced());
+        String[] engines = {"رایگان بدون کلید", "Gemini با کلید رایگان — سریع‌تر و دقیق‌تر", "Claude (کلید و اعتبار پولی)"};
+        Runnable engineLabel = () -> {
+            int e = prefs.engine();
+            who2.setText("موتور ترجمه: " + engines[e]);
+            free.setVisibility(e == Prefs.FREE ? View.VISIBLE : View.GONE);
+            google.setVisibility(e == Prefs.GEMINI ? View.VISIBLE : View.GONE);
+            paid.setVisibility(e == Prefs.CLAUDE ? View.VISIBLE : View.GONE);
+        };
         engineLabel.run();
         who2.setOnClickListener(v -> {
             engine.stop();
-            prefs.setUsesClaude(!prefs.usesClaude());
+            prefs.setEngine((prefs.engine() + 1) % 3);
             engineLabel.run();
-            paid.setVisibility(prefs.usesClaude() ? View.VISIBLE : View.GONE);
-            free.setVisibility(prefs.usesClaude() ? View.GONE : View.VISIBLE);
+            offer.setVisibility(View.GONE);
         });
         page.addView(who2, spaced());
         paid.addView(text("کلید Claude API (از console.anthropic.com)", 14, MUTED));
@@ -353,6 +377,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
         paid.addView(key, spaced());
         page.addView(paid);
         page.addView(free);
+        page.addView(google);
         page.addView(text("نام‌ها و اصطلاحات (اختیاری) — مثلاً: عدنان = 아드난، ماخ = 마하", 14, MUTED));
         EditText terms = field("نام افراد، مکان‌ها، اصطلاحات رشته…", prefs.glossary());
         page.addView(terms, spaced());
@@ -361,6 +386,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
             prefs.setClaudeKey(key.getText().toString());
             prefs.setGlossary(terms.getText().toString());
             prefs.setEmail(email.getText().toString());
+            prefs.setGeminiKey(gkey.getText().toString());
             toast("ذخیره شد");
             show(0);
         });
@@ -387,10 +413,10 @@ public class MainActivity extends Activity implements Conversation.Screen {
 
         TextView pause = chip("");
         Runnable label = () -> pause.setText("صبر بعد از مکث گوینده: "
-                + (prefs.pauseMs() == 900 ? "کوتاه (سریع‌تر)" : prefs.pauseMs() == 1500 ? "متوسط" : "بلند (برای مکث‌های طولانی)"));
+                + (prefs.pauseMs() == 800 ? "کوتاه (سریع‌تر)" : prefs.pauseMs() == 1200 ? "متوسط" : "بلند (برای مکث‌های طولانی)"));
         label.run();
         pause.setOnClickListener(v -> {
-            prefs.setPauseMs(prefs.pauseMs() == 900 ? 1500 : prefs.pauseMs() == 1500 ? 2500 : 900);
+            prefs.setPauseMs(prefs.pauseMs() == 800 ? 1200 : prefs.pauseMs() == 1200 ? 2200 : 800);
             label.run();
         });
         page.addView(pause, spaced());
@@ -399,6 +425,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
         TextView report = text("", 13, MUTED);
         check.setOnClickListener(v -> {
             prefs.setClaudeKey(key.getText().toString());
+            prefs.setGeminiKey(gkey.getText().toString());
             String state = "شنیدن: " + ears.describe()
                     + "\nصدای کره‌ای: " + (voice.has(true) ? "✓" : "✗ نصب نیست؛ دکمهٔ زیر را بزنید")
                     + "\nصدای فارسی: " + (voice.has(false) ? "✓" : "✗ نصب نیست؛ ترجمهٔ فارسی فقط نوشته می‌شود");
@@ -432,17 +459,13 @@ public class MainActivity extends Activity implements Conversation.Screen {
             }
         });
         page.addView(install, spaced());
-        TextView forget = chip("🗑 پاک کردن گفتگو");
-        forget.setOnClickListener(v -> {
-            engine.forget();
-            while (list.getChildCount() > 2) list.removeViewAt(1);
-            hint.setVisibility(View.VISIBLE);
-            toast("گفتگو پاک شد");
-        });
+        TextView forget = chip("🗑 پاک کردن همهٔ گفتگو");
+        forget.setOnClickListener(v -> askClear());
         page.addView(forget, spaced());
         page.addView(text("شنیدن با سرویس گفتار رایگان گوشی (Google) و خواندن با صدای گوشی انجام می‌شود؛ "
                 + "در حالت رایگان، متن جمله‌ها برای ترجمه به سرویس MyMemory فرستاده می‌شود؛ حرف‌های محرمانه را با آن ترجمه نکنید. "
-                + "بدون اینترنت، مترجم گوگل روی گوشی (Google Translate) کمک می‌کند که کم‌دقت است. Claude از حساب API شما هزینه برمی‌دارد.", 13, MUTED), spaced());
+                + "بدون اینترنت، مترجم گوگل روی گوشی (Google Translate) کمک می‌کند که کم‌دقت است. Gemini با کلید رایگان، متن‌ها را به گوگل می‌فرستد و گوگل ممکن است از آن‌ها برای بهبود محصولاتش استفاده کند. "
+                + "Claude از حساب API شما هزینه برمی‌دارد.", 13, MUTED), spaced());
         s.addView(page);
         return s;
     }
@@ -472,6 +495,24 @@ public class MainActivity extends Activity implements Conversation.Screen {
         }
     }
 
+    private void askClear() {
+        new AlertDialog.Builder(this)
+                .setMessage("همهٔ گفتگوها پاک شود؟")
+                .setPositiveButton("پاک کن", (d, i) -> clearAll())
+                .setNegativeButton("نه", null)
+                .show();
+    }
+
+    /** Removes every card, and what was said so far from the context for the next translations. */
+    private void clearAll() {
+        engine.forget();
+        while (list.getChildCount() > 2) list.removeViewAt(1);
+        hint.setVisibility(View.VISIBLE);
+        faceTop.setText("말씀하세요");
+        faceBottom.setText("صحبت کنید");
+        toast("همهٔ گفتگو پاک شد");
+    }
+
     private void markScenario() {
         for (int i = 0; i < scenarioChips.length; i++) {
             boolean on = i == prefs.scenario();
@@ -483,10 +524,11 @@ public class MainActivity extends Activity implements Conversation.Screen {
     // ---------------------------------------------------------------- actions
 
     private boolean needKey() {
-        if (!prefs.usesClaude() || !prefs.claudeKey().isEmpty()) return false;
+        if (prefs.engine() == Prefs.FREE || prefs.engine() == Prefs.CLAUDE && !prefs.claudeKey().isEmpty()
+                || prefs.engine() == Prefs.GEMINI && !prefs.geminiKey().isEmpty()) return false;
         face.setVisibility(View.GONE);
         show(2);
-        toast("اول کلید Claude را وارد کنید");
+        toast("اول کلید را وارد کنید یا موتور رایگان بدون کلید را انتخاب کنید");
         return true;
     }
 
@@ -501,7 +543,8 @@ public class MainActivity extends Activity implements Conversation.Screen {
             if (mode == Conversation.AUTO) engine.stop();
             else engine.finish();
         } else {
-            if (prefs.usesClaude()) claude.warmUp();
+            if (prefs.engine() == Prefs.CLAUDE) claude.warmUp();
+            if (prefs.engine() == Prefs.GEMINI) gemini.warmUp();
             engine.start(mode);                      // switching language is immediate
         }
     }

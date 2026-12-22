@@ -39,6 +39,7 @@ final class Conversation {
     }
 
     interface Timer {
+        long now();
         void in(long ms, Runnable r);
         void cancel(Runnable r);
     }
@@ -88,6 +89,8 @@ final class Conversation {
     private final ArrayDeque<Turn> queue = new ArrayDeque<>();     // finished, not yet read aloud
     private Turn turn;                                             // the speaker may still go on
     private int mode, silences, speech;
+    private String lastPartial = "", beforeDraft;          // beforeDraft: the turn already shows unconfirmed words
+    private long quietSince;
     private boolean running, listening, speaking, finishing, pausing, expectPersian = true, hearingPersian = true;
 
     private final Runnable endOfTurn = () -> {
@@ -197,6 +200,8 @@ final class Conversation {
         timer.cancel(relisten);
         if (!running || listening || speaking || turn == null && !queue.isEmpty()) return;
         listening = true;
+        lastPartial = "";
+        beforeDraft = null;
         hearingPersian = turn != null ? turn.persian : expectPersian;
         ears.listen(hearingPersian);
         ui.onState();
@@ -219,8 +224,28 @@ final class Conversation {
     void onPartial(String text) {
         if (!listening || text.isEmpty()) return;
         stopPause();
+        if (!text.equals(lastPartial)) quietSince = timer.now();
+        lastPartial = text;
+        if (beforeDraft != null) return;
         boolean p = language(text);
         ui.onPartial(p, turn != null && turn.persian == p ? turn.source + " " + text : text);
+    }
+
+    /**
+     * The recognizer noticed silence; its final text follows up to a second later and is nearly always
+     * the same, so the translation starts now.
+     */
+    void onSpeechEnd() {
+        if (!listening || lastPartial.isEmpty() || beforeDraft != null) return;
+        boolean p = language(lastPartial);
+        if (turn != null && turn.persian != p) return;
+        beforeDraft = turn == null ? "" : turn.source;
+        boolean first = turn == null;
+        if (first) turn = new Turn(p);
+        turn.source = (beforeDraft + " " + lastPartial).trim();
+        if (first) ui.onTurn(turn);
+        else ui.onUpdate(turn);
+        translate(turn);
     }
 
     /** @param options what may have been said, most likely first */
@@ -229,7 +254,10 @@ final class Conversation {
         listening = false;
         silences = 0;
         String text = options.get(0);
-        boolean p = language(text);
+        boolean p = beforeDraft != null ? turn.persian : language(text);
+        if (beforeDraft != null) turn.source = beforeDraft;
+        beforeDraft = null;
+        if (lastPartial.isEmpty()) quietSince = timer.now();
         if (turn != null && turn.persian != p) close(turn);
         if (turn == null) {
             turn = new Turn(p);
@@ -246,7 +274,7 @@ final class Conversation {
         }
         pausing = true;
         timer.cancel(endOfTurn);
-        timer.in(settings.pauseMs(), endOfTurn);
+        timer.in(Math.max(200, settings.pauseMs() - (timer.now() - quietSince)), endOfTurn);   // silence so far counts
         listen();                                      // in case they go on
     }
 
@@ -315,7 +343,7 @@ final class Conversation {
     }
 
     private void translate(Turn t) {
-        if (t.source.equals(t.requestedFor)) return;
+        if (same(t.source, t.requestedFor)) return;
         if (t.cancel != null) t.cancel.run();
         t.requestedFor = t.source;
         t.ready = t.failed = false;
@@ -361,6 +389,10 @@ final class Conversation {
                 });
     }
 
+    private static boolean same(String a, String b) {
+        return a.replaceAll("[\\s\\p{Punct}؟،؛]+", "").equals(b.replaceAll("[\\s\\p{Punct}؟،؛]+", "")) && !b.isEmpty();
+    }
+
     private void remember(Turn t) {
         if (!t.closed || !t.ready || t.remembered || t.status != Reply.OK) return;
         t.remembered = true;
@@ -403,7 +435,7 @@ final class Conversation {
             if (id != speech || !speaking) return;
             speaking = false;
             ui.onState();
-            timer.in(250, next);                       // let the loudspeaker fade
+            timer.in(200, next);                       // let the loudspeaker fade
         });
         return speaking;
     }

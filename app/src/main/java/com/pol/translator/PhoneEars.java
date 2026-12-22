@@ -153,8 +153,8 @@ final class PhoneEars implements Conversation.Ears {
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 4);
         if (!plain) {
-            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
-            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 700L);
+            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L);
             if (Build.VERSION.SDK_INT >= 33) {
                 i.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, hints.hints(persian));
             }
@@ -243,7 +243,9 @@ final class PhoneEars implements Conversation.Ears {
 
         @Override
         public void onEndOfSpeech() {
-            if (!over) expect(NO_FINAL_MS);
+            if (over) return;
+            expect(partial.isEmpty() ? NO_FINAL_MS : 2500);
+            target.onSpeechEnd();
         }
 
         @Override

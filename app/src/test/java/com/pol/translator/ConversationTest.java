@@ -93,6 +93,7 @@ public class ConversationTest {
             calls.add(cb);
             return () -> { };
         }, new Conversation.Timer() {
+            @Override public long now() { return now; }
             @Override public void in(long ms, Runnable r) { jobs.add(new Job(now + ms, r)); }
             @Override public void cancel(Runnable r) { jobs.removeIf(j -> j.r == r); }
         }, new Conversation.Settings() {
@@ -143,6 +144,36 @@ public class ConversationTest {
         call().onTranslation(Reply.OK, "내일 대학교에 가겠습니다");
         assertEquals("say 내일 대학교에 가겠습니다", did());
         assertEquals("من فردا به دانشگاه می‌آیم", last.source);
+    }
+
+    @Test
+    public void theTranslationStartsBeforeTheFinalTextAndSilenceCountsOnce() {
+        c.start(Conversation.AUTO);
+        c.onPartial("سلام خوبی");
+        pass(600);
+        c.onSpeechEnd();
+        assertEquals(1, calls.size());
+        call().onTranslation(Reply.OK, "안녕하십니까");
+        pass(200);
+        hear("سلام خوبی؟", "سلام خوبین");
+        assertEquals("not asked again", 1, calls.size());
+        pass(200);
+        assertEquals("about 900 ms of silence in all", "say 안녕하십니까", log.get(log.size() - 1));
+    }
+
+    @Test
+    public void aDifferentFinalTextIsTranslatedAgain() {
+        c.start(Conversation.AUTO);
+        c.onPartial("من فردا");
+        c.onSpeechEnd();
+        Conversation.Translator.Callback old = call();
+        hear("من فردا نمی‌آیم");
+        old.onTranslation(Reply.OK, "x");
+        assertEquals("من فردا نمی‌آیم", last.source);
+        assertEquals(2, calls.size());
+        call().onTranslation(Reply.OK, "내일 못 갑니다");
+        pass(900);
+        assertEquals("say 내일 못 갑니다", did());
     }
 
     @Test

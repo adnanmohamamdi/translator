@@ -4,7 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /** User settings, saved on the phone. */
-final class Prefs implements Conversation.Settings, Claude.Access, OnlineTranslator.Options {
+final class Prefs implements Conversation.Settings, Claude.Access, Gemini.Access, OnlineTranslator.Options {
     private final SharedPreferences sp;
 
     Prefs(Context c) {
@@ -45,9 +45,13 @@ final class Prefs implements Conversation.Settings, Claude.Access, OnlineTransla
     public String email() { return sp.getString("email", "").trim(); }
     void setEmail(String v) { sp.edit().putString("email", v.trim()).apply(); }
 
-    /** false: the free online translator, no key needed */
-    boolean usesClaude() { return sp.getBoolean("use_claude", false); }
-    void setUsesClaude(boolean v) { sp.edit().putBoolean("use_claude", v).apply(); }
+    static final int FREE = 0, GEMINI = 1, CLAUDE = 2;
+    int engine() { return sp.getInt("engine", sp.getBoolean("use_claude", false) ? CLAUDE : FREE); }
+    void setEngine(int v) { sp.edit().putInt("engine", v).apply(); }
+
+    @Override
+    public String geminiKey() { return sp.getString("gemini_key", "").replaceAll("\\s+", ""); }
+    void setGeminiKey(String v) { sp.edit().putString("gemini_key", v.trim()).apply(); }
 
     @Override
     public int tone() { return sp.getInt("tone", Scenarios.TOP); }
@@ -70,6 +74,6 @@ final class Prefs implements Conversation.Settings, Claude.Access, OnlineTransla
 
     /** Extra wait after the speaker pauses, in case they continue. */
     @Override
-    public long pauseMs() { return sp.getInt("pause_ms3", 1500); }
-    void setPauseMs(int v) { sp.edit().putInt("pause_ms3", v).apply(); }
+    public long pauseMs() { return sp.getInt("pause_ms4", 1200); }
+    void setPauseMs(int v) { sp.edit().putInt("pause_ms4", v).apply(); }
 }

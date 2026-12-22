@@ -47,7 +47,9 @@ public class AppTest {
         PhoneEars.only = new ComponentName(ins.getContext().getPackageName(), FakeEarsService.class.getName());
         Claude.base = "http://127.0.0.1:" + serve();
         new Prefs(ctx).setClaudeKey("sk-ant-test");
-        new Prefs(ctx).setUsesClaude(true);
+        Gemini.base = Claude.base;
+        new Prefs(ctx).setGeminiKey("test");
+        new Prefs(ctx).setEngine(Prefs.GEMINI);
 
         app = ins.startActivitySync(new Intent(ctx, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         SystemClock.sleep(2500);
@@ -58,16 +60,26 @@ public class AppTest {
         waitFor("سلام. از دیدارتان خوشوقتم.", 40000);
         waitFor("Hello. Nice to meet you.", 5000);
         shot("3-both");
-        assertTrue("alternatives are sent", requests.toString().contains("بخیل"));
         click("رو‌در‌رو");
         SystemClock.sleep(500);
         shot("4-face");
         click("بستن ✕");
         click("توقف");
+        ins.runOnMainSync(() -> {
+            try {
+                java.lang.reflect.Method m = MainActivity.class.getDeclaredMethod("clearAll");
+                m.setAccessible(true);
+                m.invoke(app);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        assertTrue("cards are gone", find(app.getWindow().getDecorView(), "Hello. Nice to meet you.") == null);
         click("نوشتاری");
         shot("5-typed");
         click("تنظیمات");
         SystemClock.sleep(500);
+        new Prefs(ctx).setEngine(Prefs.CLAUDE);
         click("🔍 بررسی ترجمه، تشخیص گفتار و صدای گوشی");
         SystemClock.sleep(2000);
         shot("6-settings");
@@ -160,13 +172,19 @@ public class AppTest {
                     ? new String[]{"<status>ok</status><t>안녕하십니까. ", "좋은 하루 보내고 계십니까?</t>", "<en>Hello. Are you having a good day?</en><src>سلام، وقت بخیر.</src>"}
                     : new String[]{"<status>ok</status><t>سلام. ", "از دیدارتان خوشوقتم.</t>", "<en>Hello. Nice to meet you.</en><src>네, 안녕하십니까. 반갑습니다.</src>"};
             out.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".getBytes());
+            boolean google = first.contains("streamGenerateContent");
             for (String p : parts) {
                 Thread.sleep(150);
+                if (google) {
+                    out.write(("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"" + p + "\"}]}}]}\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    continue;
+                }
                 out.write(("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\""
                         + p + "\"}}\n\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
             }
-            out.write("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".getBytes());
+            if (!google) out.write("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".getBytes());
         } catch (Exception ignored) {
         }
     }
