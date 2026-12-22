@@ -5,6 +5,8 @@ jobs:
   train:
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    strategy: {fail-fast: false, matrix: {base: [tiny, base]}}
+    env: {BASE: 'openai/whisper-${{ matrix.base }}', MAXS: '3600'}
     steps:
       - uses: actions/checkout@v5
       - run: |
@@ -13,5 +15,5 @@ jobs:
       - if: always()
         run: |
           cd out && git init -q && git config user.name a && git config user.email a@users.noreply.github.com
-          git checkout -q -b lid-out && git add -A && git commit -q -m "${GITHUB_SHA}"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" lid-out
+          git checkout -q -b lid-out-${{ matrix.base }} && git add -A && git commit -q -m "${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" lid-out-${{ matrix.base }}

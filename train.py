@@ -44,18 +44,19 @@ LEN=80000  # 5 s
 class Net(nn.Module):
     def __init__(s,name):
         super().__init__(); s.f=Front(); e=WhisperModel.from_pretrained(name,attn_implementation='eager').encoder
-        s.c1,s.c2,s.l,s.n=e.conv1,e.conv2,e.layers,e.layer_norm; s.register_buffer('pos',e.embed_positions.weight[:LEN//320].detach().clone()[None]); d=e.config.d_model
+        s.c1,s.c2,s.l,s.n=e.conv1,e.conv2,e.layers,e.layer_norm; s.register_buffer('pos',e.embed_positions.weight[:LEN//320].detach().clone()[None]); d=s.d=e.config.d_model
         for p in s.parameters():p.requires_grad=False
         s.w=nn.Parameter(torch.zeros(len(s.l)+1)); s.a=nn.Linear(d,1); s.h=nn.Sequential(nn.LayerNorm(2*d),nn.Dropout(.2),nn.Linear(2*d,96),nn.GELU(),nn.Dropout(.2),nn.Linear(96,1))
-        s.train_last=[s.l[-1],s.l[-2]]
+        s.train_last=[s.l[-1]]
         for m in s.train_last:
             for p in m.parameters():p.requires_grad=True
     def forward(s,x):
         h=F.gelu(s.c2(F.gelu(s.c1(s.f(x))))).transpose(1,2)+s.pos; hs=[h]
         for l in s.l:
+            if l is s.l[-1] and s.training:h=h.detach(); hs=[v.detach() for v in hs]
             h=l(h,None,layer_head_mask=None) if False else l(h,attention_mask=None)
             h=h[0] if isinstance(h,tuple) else h; hs.append(h)
-        w=torch.softmax(s.w,0); h=sum(w[i]*F.layer_norm(v,v.shape[-1:]) for i,v in enumerate(hs))
+        w=torch.softmax(s.w,0); h=sum(w[i]*F.layer_norm(v,(s.d,)) for i,v in enumerate(hs))
         a=torch.softmax(s.a(h),1); m=(a*h).sum(1); v=(a*(h-m[:,None])**2).sum(1); return s.h(torch.cat([m,torch.sqrt(v+1e-5)],1))[:,0]
 def fix(c):
     c=c[:LEN]; return np.pad(c,(0,LEN-len(c)))
@@ -84,6 +85,17 @@ def aug(x):
         n=n/(n.std()+1e-6); x=x+n.astype(np.float32)*(x.std()+1e-5)*10**(-random.uniform(4,30)/20)
     if random.random()<.3:x=np.clip(x*random.uniform(1,4),-1,1)
     return x.astype(np.float32)
+def export(n,path):
+    n.eval()
+    for p in n.parameters():p.requires_grad_(False)
+    torch.onnx.export(n,torch.zeros(1,LEN),'full.onnx',input_names=['pcm'],output_names=['score'],opset_version=17,dynamo=False)
+    from onnxruntime.quantization import quantize_dynamic,QuantType
+    quantize_dynamic('full.onnx',path,weight_type=QuantType.QInt8,op_types_to_quantize=['MatMul'],per_channel=True)
+    import onnxruntime as ort
+    o=ort.SessionOptions(); o.intra_op_num_threads=2; S=ort.InferenceSession(path,o,providers=['CPUExecutionProvider'])
+    r=lambda c:float(np.ravel(S.run(None,{'pcm':c[None].astype(np.float32)})[0])[0])
+    z=(np.random.randn(LEN)*.05).astype(np.float32); print('export: torch %.4f onnx %.4f'%(n(torch.tensor(z)[None])[0].item(),r(z)),os.path.getsize(path)>>10,'KB',flush=True); return r
+_n=Net(os.environ.get('BASE','openai/whisper-tiny')); export(_n,'try.onnx'); del _n
 t0=time.time()
 tr={0:fleurs('ko_kr','train',2300),1:fleurs('fa_ir','train',3100)}; te={0:fleurs('ko_kr','test',380),1:fleurs('fa_ir','test',400)}
 print('fleurs',{k:len(v) for k,v in tr.items()},time.time()-t0,flush=True)
@@ -117,7 +129,7 @@ tr[0]+=ko2
 for k,(y,v) in extra.items():
     if not k.startswith('yodas'):tr[y]+=v[:len(v)//2]*2
 print('train',{k:len(v) for k,v in tr.items()},'%.0fs'%(time.time()-t0),flush=True)
-net=Net(os.environ.get('BASE','openai/whisper-tiny')); STEPS=2600
+net=Net(os.environ.get('BASE','openai/whisper-tiny')); STEPS=int(os.environ.get('STEPS','1100'))
 enc=[p for m in net.train_last for p in m.parameters()]; head=[net.w,*net.a.parameters(),*net.h.parameters()]
 opt=torch.optim.AdamW([{'params':enc,'lr':3e-5},{'params':head,'lr':1e-3}],weight_decay=1e-2); sch=torch.optim.lr_scheduler.OneCycleLR(opt,[6e-5,2e-3],STEPS)
 RUN=None
@@ -146,20 +158,15 @@ with ProcessPoolExecutor(3,mp_context=mp.get_context('fork')) as ex:
     for i in range(STEPS):
         X,Y=q.pop(0).result(); q.append(ex.submit(make,1000+i))
         l=F.binary_cross_entropy_with_logits(net(torch.tensor(X)),torch.tensor(Y)*.98+.01); opt.zero_grad(); l.backward(); nn.utils.clip_grad_norm_(net.parameters(),2); opt.step(); sch.step(); run+=l.item()
-        if i%200==199:say(i+1,'loss %.4f'%(run/200),'%.0fs'%(time.time()-t0));run=0
+        if i%100==99:say(i+1,'loss %.4f'%(run/100),'%.0fs'%(time.time()-t0));run=0
         if time.time()-t0>int(os.environ.get('MAXS','5400')):say('time');break
 
 def report(tag):
     say('==',tag)
     for sec in(1,1.5,2,3,5):
-        say('%ss'%sec,'fleurs ko %.3f fa %.3f'%(test(te[0][::2],0,sec),test(te[1][::2],1,sec)),'noisy ko %.3f fa %.3f'%(test(te[0][::2],0,sec,True),test(te[1][::2],1,sec,True)),*['%s %.3f'%(k,test(v[len(v)//2:],y,sec)) for k,(y,v) in extra.items() if v])
+        say('%ss'%sec,'fleurs ko %.3f fa %.3f'%(test(te[0][::3],0,sec),test(te[1][::3],1,sec)),'noisy ko %.3f fa %.3f'%(test(te[0][::3],0,sec,True),test(te[1][::3],1,sec,True)),*['%s %.3f'%(k,test(v[len(v)//2:][:100],y,sec)) for k,(y,v) in extra.items() if v])
 net.eval(); torch.set_num_threads(4)
-torch.onnx.export(net,torch.zeros(1,LEN),'full.onnx',input_names=['pcm'],output_names=['score'],opset_version=17,dynamo=False)
-import onnxruntime as ort
-from onnxruntime.quantization import quantize_dynamic,QuantType
-quantize_dynamic('full.onnx','out/language_id.onnx',weight_type=QuantType.QInt8,op_types_to_quantize=['MatMul'],per_channel=True)
-o=ort.SessionOptions(); o.intra_op_num_threads=2; S=ort.InferenceSession('out/language_id.onnx',o,providers=['CPUExecutionProvider'])
-RUN=lambda c:float(S.run(None,{'pcm':c[None].astype(np.float32)})[0][0])
+torch.save(net.state_dict(),'out/net.pt'); RUN=export(net,'out/language_id.onnx')
 t=time.time(); [RUN(np.zeros(LEN,np.float32)) for _ in range(20)]; say('int8 %.0f ms'%((time.time()-t)*50),os.path.getsize('out/language_id.onnx')>>10,'KB')
 report('int8')
 with open('out/vectors.txt','w') as f:
