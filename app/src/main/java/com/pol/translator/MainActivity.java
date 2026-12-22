@@ -50,7 +50,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
     private final TextView[] scenarioChips = new TextView[Scenarios.ALL.length];
     private LinearLayout list, live, face;
     private ScrollView scroll;
-    private TextView status, who, hint, liveSrc, btnAuto, btnFa, btnKo, faceTop, faceBottom;
+    private TextView status, who, hint, liveSrc, btnAuto, btnFa, btnKo, faceTop, faceBottom, faceKo, faceFa, faceAuto;
     private LevelView level;
     private int pendingMode = -1;
     private Runnable typing;
@@ -129,10 +129,10 @@ public class MainActivity extends Activity implements Conversation.Screen {
         top.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         TextView phrases = chip("💬 جمله‌های آماده");
         phrases.setOnClickListener(v -> showPhrases());
-        top.addView(phrases);
+        top.addView(phrases, gap());
         TextView faceBtn = chip("رو‌در‌رو");
         faceBtn.setOnClickListener(v -> face.setVisibility(View.VISIBLE));
-        top.addView(faceBtn);
+        top.addView(faceBtn, gap());
         page.addView(top);
 
         HorizontalScrollView hs = new HorizontalScrollView(this);
@@ -209,6 +209,8 @@ public class MainActivity extends Activity implements Conversation.Screen {
         TextView fa = button("فارسی حرف بزنم", FA1, FA2);
         ko.setOnClickListener(v -> tap(Conversation.FROM_KO));
         fa.setOnClickListener(v -> tap(Conversation.FROM_FA));
+        faceKo = ko;
+        faceFa = fa;
         LinearLayout upper = half(faceTop, ko);
         upper.setRotation(180);
         face.addView(upper, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -216,10 +218,11 @@ public class MainActivity extends Activity implements Conversation.Screen {
         middle.setGravity(Gravity.CENTER);
         TextView auto = chip("خودکار / 자동");
         auto.setOnClickListener(v -> tap(Conversation.AUTO));
+        faceAuto = auto;
         TextView close = chip("بستن ✕");
         close.setOnClickListener(v -> face.setVisibility(View.GONE));
-        middle.addView(auto);
-        middle.addView(close);
+        middle.addView(auto, gap());
+        middle.addView(close, gap());
         face.addView(middle);
         face.addView(half(faceBottom, fa), new LinearLayout.LayoutParams(-1, 0, 1));
         return face;
@@ -258,8 +261,8 @@ public class MainActivity extends Activity implements Conversation.Screen {
         LinearLayout actions = row();
         TextView play = chip("🔊 پخش");
         TextView copy = chip("کپی");
-        actions.addView(play);
-        actions.addView(copy);
+        actions.addView(play, gap());
+        actions.addView(copy, gap());
         page.addView(actions, spaced());
         final boolean[] toKorean = {true};
         copy.setOnClickListener(v -> copy(out.getText().toString()));
@@ -501,6 +504,12 @@ public class MainActivity extends Activity implements Conversation.Screen {
         btnAuto.setText(on && m == Conversation.AUTO ? "توقف" : "گفتگوی خودکار");
         btnFa.setText(on && m == Conversation.FROM_FA ? "■ تمام شد" : "🎤 فارسی");
         btnKo.setText(on && m == Conversation.FROM_KO ? "■ 끝" : "🎤 한국어");
+        if (face != null) {
+            boolean auto = on && m == Conversation.AUTO, hearing = engine.listening();
+            faceKo.setText(on && m == Conversation.FROM_KO ? "■ 끝" : auto && hearing && !fa ? "🎤 듣고 있습니다" : "한국어로 말하기");
+            faceFa.setText(on && m == Conversation.FROM_FA ? "■ تمام شد" : auto && hearing && fa ? "🎤 گوش می‌دهم" : "فارسی حرف بزنم");
+            faceAuto.setText(auto ? "■ توقف / 정지" : "خودکار / 자동");
+        }
         String s;
         if (engine.speaking()) s = "🔊 در حال خواندن ترجمه…";
         else if (engine.translating()) s = "در حال ترجمه…";
@@ -547,8 +556,8 @@ public class MainActivity extends Activity implements Conversation.Screen {
         });
         TextView copy = chip("کپی");
         copy.setOnClickListener(v -> copy(t.translation));
-        actions.addView(play);
-        actions.addView(copy);
+        actions.addView(play, gap());
+        actions.addView(copy, gap());
         card.addView(actions);
         t.view = new TextView[]{src, dst, en};
         list.addView(card, list.indexOfChild(live), spaced());
@@ -628,6 +637,12 @@ public class MainActivity extends Activity implements Conversation.Screen {
         LinearLayout l = new LinearLayout(this);
         l.setGravity(Gravity.CENTER_VERTICAL);
         return l;
+    }
+
+    private LinearLayout.LayoutParams gap() {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+        p.setMargins(dp(3), dp(4), dp(3), 0);
+        return p;
     }
 
     private LinearLayout.LayoutParams spaced() {

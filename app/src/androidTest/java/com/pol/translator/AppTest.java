@@ -58,11 +58,11 @@ public class AppTest {
         waitFor("Hello. Nice to meet you.", 5000);
         shot("3-both");
         assertTrue("alternatives are sent", requests.toString().contains("بخیل"));
-        click("توقف");
         click("رو‌در‌رو");
         SystemClock.sleep(500);
         shot("4-face");
         click("بستن ✕");
+        click("توقف");
         click("نوشتاری");
         shot("5-typed");
         click("تنظیمات");
