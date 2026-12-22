@@ -217,6 +217,16 @@ final class Phrasebook {
 
     // ---------------------------------------------------------------- Korean speech level
 
+    /** Words the translator gets wrong although the Persian is clear. */
+    static String corrected(String persian, String korean) {
+        if (persian.contains("استاد")) korean = korean.replace("선생님", "교수님");
+        if (persian.contains("جلسه") && !persian.contains("کلاس")) {
+            korean = korean.replace("수업이 ", "회의가 ").replace("수업을 ", "회의를 ").replace("수업은 ", "회의는 ").replace("수업", "회의");
+        }
+        if (persian.contains("دفاع")) korean = korean.replace("논문 발표", "논문 심사").replace("방어", "논문 심사");
+        return korean;
+    }
+
     private static final String[][] RESPECT = {
             {"تو", "شما"}, {"هستی", "هستید"}, {"داری", "دارید"}, {"کردی", "کردید"}, {"رفتی", "رفتید"}, {"گفتی", "فرمودید"},
             {"می‌خواهی", "می‌خواهید"}, {"می‌کنی", "می‌کنید"}, {"می‌توانی", "می‌توانید"}, {"می‌روی", "تشریف می‌برید"}, {"می‌دانی", "می‌دانید"},
@@ -276,6 +286,7 @@ final class Phrasebook {
         String[][] fixed = {
                 {"이에요", "입니" + da}, {"이예요", "입니" + da}, {"예요", "입니" + da}, {"아니에요", "아닙니" + da},
                 {"해요", "합니" + da}, {"돼요", "됩니" + da}, {"되요", "됩니" + da},
+                {"거예요", "것입니" + da}, {"거에요", "것입니" + da}, {"거든요", "기 때문입니다"}, {"될까요", "되겠습니까"},
                 {"해서요", "하기 때문입니다"}, {"있어서요", "있기 때문입니다"}, {"없어서요", "없기 때문입니다"},
                 {"할게요", "하겠습니다"}, {"드릴게요", "드리겠습니다"},
         };

@@ -69,6 +69,9 @@ public class PhrasebookTest {
         assertEquals("لطفاً کمی بیشتر تلاش کنید. شما اکنون چه می‌خواهید؟", Phrasebook.polite("لطفاً کمی بیشتر تلاش کن. تو الان چه می‌خواهی؟"));
         assertEquals("من می‌خواهم این کتاب را بخوانم.", Phrasebook.polite("من می‌خوام این کتاب را بخوانم."));
         assertEquals("병원에 가야 하기 때문입니다.", Phrasebook.formal("병원에 가야 해서요."));
+        assertEquals("병원에 가야 하기 때문입니다.", Phrasebook.formal("병원에 가야 하거든요."));
+        assertEquals("10분 후에 도착할 것입니다. 참석해도 되겠습니까?", Phrasebook.formal("10분 후에 도착할 거예요. 참석해도 될까요?"));
+        assertEquals("내일 회의에 참석할 수 없습니다.", Phrasebook.corrected("نمی‌توانم جلسه فردا بیایم", "내일 수업에 참석할 수 없습니다."));
     }
 
     @Test
