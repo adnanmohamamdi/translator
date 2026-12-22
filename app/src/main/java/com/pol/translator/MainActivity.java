@@ -42,6 +42,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
     private Prefs prefs;
     private Claude claude;
     private PhoneTranslator phone;
+    private OnlineTranslator online;
     private Conversation.Translator translator;
     private TextView banner;
     private Conversation engine;
@@ -74,12 +75,13 @@ public class MainActivity extends Activity implements Conversation.Screen {
         voice = new PhoneVoice(this);
         ears = new PhoneEars(this, prefs::hints, v -> level.push(v));
         Handler clock = new Handler(Looper.getMainLooper());
-        phone = new PhoneTranslator(prefs, m -> {
+        phone = new PhoneTranslator(prefs);
+        online = new OnlineTranslator(prefs, phone, m -> {
             banner.setText(m);
             banner.setVisibility(m.isEmpty() ? View.GONE : View.VISIBLE);
         });
         translator = (fromPersian, text, system, user, cb) ->
-                (prefs.usesClaude() ? claude : phone).translate(fromPersian, text, system, user, cb);
+                (prefs.usesClaude() ? claude : online).translate(fromPersian, text, system, user, cb);
         engine = new Conversation(ears, voice, translator, new Conversation.Timer() {
             @Override
             public void in(long ms, Runnable r) {
@@ -124,7 +126,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
         root.addView(buildFace());
         setContentView(root);
         show(0);
-        if (!prefs.usesClaude()) phone.prepare();
+        phone.prepare();
         onState();
     }
 
@@ -147,7 +149,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
 
         banner = text("", 13, FA1);
         banner.setVisibility(View.GONE);
-        banner.setOnClickListener(v -> phone.prepare());
+        banner.setOnClickListener(v -> show(2));
         page.addView(banner, spaced());
 
         HorizontalScrollView hs = new HorizontalScrollView(this);
@@ -302,7 +304,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
 
                         @Override
                         public void onTranslation(int status, String translation) {
-                            out.setText(status == Reply.OK ? translation : "معنی متن روشن نبود؛ کمی کامل‌تر بنویسید.");
+                            out.setText(status == Reply.OK || status == Reply.ROUGH ? translation : "معنی متن روشن نبود؛ کمی کامل‌تر بنویسید.");
                         }
 
                         @Override
@@ -327,16 +329,22 @@ public class MainActivity extends Activity implements Conversation.Screen {
 
         LinearLayout paid = column();
         paid.setVisibility(prefs.usesClaude() ? View.VISIBLE : View.GONE);
+        LinearLayout free = column();
+        free.setVisibility(prefs.usesClaude() ? View.GONE : View.VISIBLE);
+        free.addView(text("ایمیل (اختیاری): سهمیهٔ روزانه را از ۵ هزار به ۵۰ هزار حرف می‌رساند", 14, MUTED));
+        EditText email = field("name@example.com", prefs.email());
+        email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        free.addView(email, spaced());
         TextView who2 = chip("");
         Runnable engineLabel = () -> who2.setText(prefs.usesClaude() ? "موتور ترجمه: Claude (کلید و اعتبار API لازم دارد)"
-                : "موتور ترجمه: مترجم گوگل روی گوشی — رایگان، بدون کلید");
+                : "موتور ترجمه: آنلاین رایگان — بدون کلید");
         engineLabel.run();
         who2.setOnClickListener(v -> {
             engine.stop();
             prefs.setUsesClaude(!prefs.usesClaude());
             engineLabel.run();
             paid.setVisibility(prefs.usesClaude() ? View.VISIBLE : View.GONE);
-            if (!prefs.usesClaude()) phone.prepare();
+            free.setVisibility(prefs.usesClaude() ? View.GONE : View.VISIBLE);
         });
         page.addView(who2, spaced());
         paid.addView(text("کلید Claude API (از console.anthropic.com)", 14, MUTED));
@@ -344,6 +352,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         paid.addView(key, spaced());
         page.addView(paid);
+        page.addView(free);
         page.addView(text("نام‌ها و اصطلاحات (اختیاری) — مثلاً: عدنان = 아드난، ماخ = 마하", 14, MUTED));
         EditText terms = field("نام افراد، مکان‌ها، اصطلاحات رشته…", prefs.glossary());
         page.addView(terms, spaced());
@@ -351,6 +360,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
         save.setOnClickListener(v -> {
             prefs.setClaudeKey(key.getText().toString());
             prefs.setGlossary(terms.getText().toString());
+            prefs.setEmail(email.getText().toString());
             toast("ذخیره شد");
             show(0);
         });
@@ -431,7 +441,8 @@ public class MainActivity extends Activity implements Conversation.Screen {
         });
         page.addView(forget, spaced());
         page.addView(text("شنیدن با سرویس گفتار رایگان گوشی (Google) و خواندن با صدای گوشی انجام می‌شود؛ "
-                + "ترجمهٔ رایگان با مترجم گوگل روی خود گوشی است (Translated by Google). اگر Claude را انتخاب کنید، هزینه‌اش از حساب API شما کم می‌شود.", 13, MUTED), spaced());
+                + "در حالت رایگان، متن جمله‌ها برای ترجمه به سرویس MyMemory فرستاده می‌شود؛ حرف‌های محرمانه را با آن ترجمه نکنید. "
+                + "بدون اینترنت، مترجم گوگل روی گوشی (Google Translate) کمک می‌کند که کم‌دقت است. Claude از حساب API شما هزینه برمی‌دارد.", 13, MUTED), spaced());
         s.addView(page);
         return s;
     }
@@ -604,7 +615,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
         TextView[] v = (TextView[]) t.view;
         live.setVisibility(View.GONE);
         v[0].setText(t.shownSource());
-        boolean ok = t.ready && t.status == Reply.OK;
+        boolean ok = t.ready && (t.status == Reply.OK || t.status == Reply.ROUGH);
         String shown = t.failed ? "✗ " + t.error + "\n↻ برای تلاش دوباره اینجا بزنید"
                 : t.ready && !ok ? "زبان یا جمله درست شنیده نشد؛ لطفاً دوباره بگویید.\n잘 들리지 않았습니다. 다시 말씀해 주십시오."
                 : t.translation.isEmpty() ? "…" : t.translation;
@@ -613,7 +624,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
         v[1].setAlpha(ok || t.failed ? 1f : 0.6f);
         v[1].setOnClickListener(t.failed ? x -> engine.retry(t) : null);
         v[1].setClickable(t.failed);
-        v[2].setText(prefs.showEnglish() ? t.english : "");
+        v[2].setText(prefs.showEnglish() || t.english.startsWith("⚠") ? t.english : "");
         v[2].setVisibility(v[2].getText().length() > 0 ? View.VISIBLE : View.GONE);
         if (ok) {
             (t.persian ? faceTop : faceBottom).setText(t.translation);
@@ -642,6 +653,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
         engine.stop();
         voice.close();
         phone.close();
+        online.close();
         super.onDestroy();
     }
 

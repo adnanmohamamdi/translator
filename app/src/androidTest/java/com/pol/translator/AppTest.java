@@ -77,23 +77,24 @@ public class AppTest {
         shot("7-settings-end");
     }
 
-    /** The real translator on the phone; its output is kept to be read by a person. */
+    /** The real online translator; its output is kept to be read by a person. */
     @Test
-    public void phoneTranslator() throws Exception {
+    public void onlineTranslator() throws Exception {
         String[][] say = {
                 {"fa", "سلام خوبی"}, {"fa", "من فردا ساعت ده با استاد جلسه دارم"}, {"fa", "میشه لطفا این فرم رو امضا کنید"},
                 {"fa", "آب گرم اتاقم قطع شده لطفا کسی رو بفرستید"}, {"fa", "من به این دارو حساسیت دارم"},
                 {"fa", "میخوام ویزامو تمدید کنم چه مدارکی لازمه"}, {"fa", "نتایج شبیه سازی رو تا جمعه براتون میفرستم"},
-                {"fa", "این غذا گوشت خوک داره"}, {"fa", "ببخشید دیر کردم اتوبوس تاخیر داشت"}, {"fa", "کارت اقامتم کی آماده میشه"},
+                {"fa", "این غذا گوشت خوک داره"}, {"fa", "ببخشید دیر کردم اتوبوس تاخیر داشت"}, {"fa", "کارت اقامتم کی آماده میشه"}, {"fa", "استاد من نمیتونم جلسه فردا بیام چون باید برم بیمارستان میشه پنجشنبه بیام"},
+                {"fa", "ما داریم یک حلگر جریان تراکم پذیر برای عدد ماخ پایین توسعه میدیم"}, {"ko", "다음 주 화요일에 연구실 회의가 있으니까 발표 자료를 준비해 주세요"},
                 {"ko", "안녕하세요"}, {"ko", "내일 회의는 오후 세 시로 변경되었습니다"}, {"ko", "보고서를 금요일까지 제출해 주세요"},
                 {"ko", "여권하고 외국인등록증을 보여 주세요"}, {"ko", "이 약은 하루 세 번 식후에 드세요"},
                 {"ko", "기숙사비는 다음 주까지 내셔야 합니다"}, {"ko", "교수님은 지금 자리에 안 계세요"},
                 {"ko", "논문은 잘 되어 가고 있어요"}, {"ko", "현금으로 하시겠어요 카드로 하시겠어요"},
         };
         StringBuilder log = new StringBuilder();
-        PhoneTranslator[] t = {null};
+        OnlineTranslator[] t = {null};
         Prefs prefs = new Prefs(ins.getTargetContext());
-        ins.runOnMainSync(() -> t[0] = new PhoneTranslator(prefs, m -> { }));
+        ins.runOnMainSync(() -> t[0] = new OnlineTranslator(prefs, new PhoneTranslator(prefs), m -> { }));
         for (String[] s : say) {
             java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
             log.append(s[1]).append('\n');
