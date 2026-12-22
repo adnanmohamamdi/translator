@@ -77,12 +77,13 @@ final class OnlineTranslator implements Conversation.Translator {
                 cb.onTranslation(Reply.OK, out);
             });
             if (over[0] || !options.showEnglish()) return;
-            String english;
+            String check = "";
             try {
-                english = all(out, to, "en");          // what the listener really gets, so mistakes show
+                check = all(out, to, "en");            // what the listener really gets, so mistakes show
             } catch (Exception e) {
-                return;
+                android.util.Log.w("Pol", "English check failed: " + e);
             }
+            final String english = check;
             main.post(() -> {
                 if (!over[0]) cb.onDetails(english, "");
             });
@@ -113,7 +114,10 @@ final class OnlineTranslator implements Conversation.Translator {
                 if (r.code() == 429 || body.contains("MYMEMORY WARNING")) throw new Quota();
                 if (!r.isSuccessful()) throw new IOException("HTTP " + r.code());
                 String t = choose(new JSONObject(body), to);
-                if (t.isEmpty()) throw new IOException("no translation");
+                if (t.isEmpty()) {
+                    if (BuildConfig.DEBUG) android.util.Log.w("Pol", "Unusable answer: " + body);
+                    throw new IOException("no translation");
+                }
                 return t;
             } catch (Quota e) {
                 throw e;
