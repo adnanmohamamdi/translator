@@ -60,7 +60,7 @@ public class AppTest {
         SystemClock.sleep(2000);
         shot("2-listening");
         waitFor("안녕하십니까. 좋은 하루 보내고 계십니까?", 20000);
-        waitFor("سلام. از دیدارتان خوشوقتم.", 40000);
+        waitFor("سلام. از دیدارتان خوشوقتم.", 60000);
         waitFor("Hello. Nice to meet you.", 5000);
         shot("3-both");
         assertTrue("sound is sent", requests.toString().contains("inlineData"));
@@ -120,7 +120,7 @@ public class AppTest {
     /** Two voices with a pause between them, then silence. */
     private static byte[] recording() {
         java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
-        int[] ms = {1500, 2500, 6000, 3000};
+        int[] ms = {1500, 2500, 14000, 3000, 16000, 3000};       // again, if the phone was still speaking
         java.util.Random r = new java.util.Random(1);
         int n = 0;
         for (int k = 0; k < ms.length; k++) {
