@@ -1,0 +1,17 @@
+name: lid
+on: {push: {branches: ['claude/lid']}}
+permissions: {contents: write}
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu; pip install -q soundfile datasets numpy
+          mkdir out; python3 train.py 2>&1 | tee out/run.txt
+      - if: always()
+        run: |
+          cd out && git init -q && git config user.name a && git config user.email a@users.noreply.github.com
+          git checkout -q -b lid-out && git add -A && git commit -q -m "${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" lid-out
