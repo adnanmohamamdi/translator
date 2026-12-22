@@ -641,7 +641,7 @@ public class MainActivity extends Activity implements Conversation.Screen {
 
     private LinearLayout.LayoutParams gap() {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
-        p.setMargins(dp(3), dp(4), dp(3), 0);
+        p.setMargins(dp(3), dp(3), dp(3), dp(3));
         return p;
     }
 
