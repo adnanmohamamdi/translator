@@ -60,7 +60,7 @@ final class Gemini implements Conversation.Translator, AudioConversation.Interpr
     }
 
     @Override
-    public Runnable translate(boolean fromPersian, String text, String system, String user, Callback cb) {
+    public Runnable translate(boolean fromPersian, String text, String system, String user, Conversation.Translator.Callback cb) {
         Job j = new Job(fromPersian, text, system, user, cb);
         j.send(0);
         return j::cancel;
@@ -208,13 +208,13 @@ final class Gemini implements Conversation.Translator, AudioConversation.Interpr
     private final class Job implements okhttp3.Callback {
         final boolean fromPersian;
         final String text, system, user;
-        final Callback cb;
+        final Conversation.Translator.Callback cb;
         volatile boolean over;
         private volatile Call call;
         private Runnable cancelFallback;
         private int model;
 
-        Job(boolean fromPersian, String text, String system, String user, Callback cb) {
+        Job(boolean fromPersian, String text, String system, String user, Conversation.Translator.Callback cb) {
             this.fromPersian = fromPersian;
             this.text = text;
             this.system = system;
