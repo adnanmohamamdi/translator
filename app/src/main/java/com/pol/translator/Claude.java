@@ -10,7 +10,6 @@ import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.Call;
-import okhttp3.Callback;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -48,7 +47,7 @@ final class Claude implements Conversation.Translator {
 
     /** Opens the connection early, so the first sentence doesn't wait for it. */
     void warmUp() {
-        http.newCall(new Request.Builder().url(base + "/").head().build()).enqueue(new Callback() {
+        http.newCall(new Request.Builder().url(base + "/").head().build()).enqueue(new okhttp3.Callback() {
             @Override
             public void onFailure(Call call, IOException e) { }
 
@@ -67,7 +66,7 @@ final class Claude implements Conversation.Translator {
         return j::cancel;
     }
 
-    private final class Job implements Callback {
+    private final class Job implements okhttp3.Callback {
         final String key, system, user;
         final Conversation.Translator.Callback cb;
         volatile boolean over;
