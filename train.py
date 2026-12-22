@@ -105,7 +105,8 @@ def make(seed):
 log=open('out/log.txt','w')
 def say(*a):
     print(*a,flush=True); print(*a,file=log,flush=True)
-with ProcessPoolExecutor(3) as ex:
+import multiprocessing as mp
+with ProcessPoolExecutor(3,mp_context=mp.get_context('fork')) as ex:
     torch.set_num_threads(2); run=0; q=[ex.submit(make,i) for i in range(24)]
     for i in range(STEPS):
         X,Y=q.pop(0).result(); q.append(ex.submit(make,1000+i))
