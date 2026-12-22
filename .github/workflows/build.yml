@@ -34,6 +34,7 @@ jobs:
 
       # Also keep the latest APK on a separate "apk" branch, so it can be downloaded directly.
       - name: Publish APK to the apk branch
+        if: github.ref != 'refs/heads/claude/wip'      # trial builds don't touch the download
         run: |
           mkdir out
           cp app/build/outputs/apk/release/*.apk out/Pol-Translator.apk

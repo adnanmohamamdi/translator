@@ -68,7 +68,7 @@ public class AudioConversationTest {
                 return true;
             }
             @Override public void stop() { }
-        }, (pcm, system, context, cb) -> {
+        }, (pcm, mode, system, context, cb) -> {
             heard.add(pcm);
             calls.add(cb);
             contexts.add(context);

@@ -156,12 +156,18 @@ final class Phrasebook {
 
     private static final String VERBS = "است|هستم|هستید|هستیم|هستند|نیست|نیستم|دارم|دارید|داریم|دارند|دارد|ندارم|ندارد|کردم|کردیم|کردید|"
             + "کردند|شد|شدم|شده|کنید|کنم|بودم|بود|بودیم|بودند|رفتم|رفتیم|آمدم|آمدیم|گفتم|گفتند|گفت|می\\S*(م|ید|یم|ند|د)";
-    private static final String GOES_ON = "که|و|ولی|اما|تا|چون|اگر|یا|بود|شد|باشد|است|نیست|می\\S*|نمی\\S*|بودم|بودند|را|رو";
+    private static final String GOES_ON = "که|و|ولی|اما|تا|چون|اگر|یا|بود|شد|باشد|است|نیست|بودم|بودند|را|رو|یا";
 
     /**
      * Puts full stops into long speech, which recognizers deliver without any; translators mix the sentences up
      * otherwise. Only at places that are almost certainly ends of sentences.
      */
+    private static boolean request(String[] w, int i) {
+        if (!w[i].matches("می‌?شه|می‌?شود|ممکنه|می‌?تونید|می‌?تونین|می‌?توانید")) return false;
+        for (int k = i + 1; k < w.length && k < i + 9; k++) if (w[k].matches("(ب|ن)\\S+(م|ید|ین|یم)|کنید|کنم|کنین|باشم")) return true;
+        return false;
+    }
+
     static String sentences(String text, boolean persian) {
         if (text.length() < 45 || text.matches(".*[.؟?!].+")) return text;
         if (!persian) {
@@ -180,24 +186,70 @@ final class Phrasebook {
         StringBuilder b = new StringBuilder();
         String[] w = text.split("\\s+");
         int since = 0;
-        boolean dependent = false;
+        boolean dependent = false, asks = false;
         for (int i = 0; i < w.length; i++) {
+            if (since >= 4 && request(w, i)) {           // "… میشه پنجشنبه بیام": a new sentence, and a question
+                b.append('.');
+                since = 0;
+                dependent = false;
+                asks = false;
+            }
             if (b.length() > 0) b.append(' ');
             b.append(w[i]);
             since++;
-            if (w[i].matches("که|اگر|اگه|وقتی|چون")) dependent = true;
+            if (request(w, i) || since == 1 && w[i].matches("آیا|چرا|چطور|چگونه|کجا|چند|چقدر")) asks = true;
+            if (w[i].matches("که|اگر|اگه|وقتی|چون|زیرا|هرچند|گرچه")) dependent = true;
             boolean verb = w[i].matches(VERBS);
-            if (verb && since >= 4 && !dependent && i + 1 < w.length && !w[i + 1].matches(GOES_ON)) {
-                b.append('.');
+            boolean progressive = w[i].matches("دارم|دارید|داریم|دارند|دارد|داری");
+            boolean goesOn = i + 1 < w.length && (w[i + 1].startsWith("می") || w[i + 1].startsWith("نمی")
+                    ? progressive : w[i + 1].matches(GOES_ON));
+            if (verb && since >= 4 && !dependent && i + 1 < w.length && !goesOn) {
+                b.append(asks ? '؟' : '.');
                 since = 0;
+                asks = false;
             } else if (verb && dependent) {
                 dependent = false;                       // the next verb ends the sentence
             }
         }
+        if (asks) b.append('؟');
         return b.toString();
     }
 
     // ---------------------------------------------------------------- Korean speech level
+
+    private static final String[][] RESPECT = {
+            {"تو", "شما"}, {"هستی", "هستید"}, {"داری", "دارید"}, {"کردی", "کردید"}, {"رفتی", "رفتید"}, {"گفتی", "فرمودید"},
+            {"می‌خواهی", "می‌خواهید"}, {"می‌کنی", "می‌کنید"}, {"می‌توانی", "می‌توانید"}, {"می‌روی", "تشریف می‌برید"}, {"می‌دانی", "می‌دانید"},
+            {"می‌گویی", "می‌فرمایید"}, {"بگو", "بفرمایید"}, {"بیا", "تشریف بیاورید"}, {"برو", "تشریف ببرید"}, {"بده", "بدهید"}, {"باش", "باشید"},
+            {"ببین", "ملاحظه بفرمایید"}, {"صبرکن", "صبر کنید"}, {"مامان", "مادر"}, {"بابا", "پدر"}, {"الان", "اکنون"}, {"اینجوری", "این‌گونه"},
+            {"چطوری", "چگونه"}, {"ببخش", "ببخشید"}, {"خودت", "خودتان"}, {"برات", "برایتان"}, {"بهت", "به شما"},
+    };
+    private static final Map<String, String> RESPECTFUL = new HashMap<>();
+
+    static {
+        for (String[] w : RESPECT) RESPECTFUL.put(w[0], w[1]);
+    }
+
+    /** Formal, respectful Persian: no spoken forms, and the listener is always شما. */
+    static String polite(String s) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("[\\u0600-\\u06FF\\u200c]+").matcher(s);
+        StringBuffer b = new StringBuffer();
+        while (m.find()) {
+            String w = m.group(), tail = "";
+            while (!w.isEmpty() && "،؛؟".indexOf(w.charAt(w.length() - 1)) >= 0) {
+                tail = w.charAt(w.length() - 1) + tail;
+                w = w.substring(0, w.length() - 1);
+            }
+            String r = RESPECTFUL.get(w);
+            if (r == null && !w.equals("رو") && !w.equals("تون")) r = WORDS.get(w);      // "رو" may also mean "on"
+            // "… کن." at the end of a sentence is a command
+            boolean last = m.end() == s.length() || ".!؟".indexOf(s.charAt(m.end())) >= 0 || !tail.isEmpty();
+            if (r == null && w.equals("کن") && last) r = "کنید";
+            m.appendReplacement(b, java.util.regex.Matcher.quoteReplacement((r == null ? w : r) + tail));
+        }
+        m.appendTail(b);
+        return b.toString();
+    }
 
     /** Turns polite 해요체 endings into 하십시오체, only where that is certain. */
     static String formal(String s) {
@@ -224,6 +276,7 @@ final class Phrasebook {
         String[][] fixed = {
                 {"이에요", "입니" + da}, {"이예요", "입니" + da}, {"예요", "입니" + da}, {"아니에요", "아닙니" + da},
                 {"해요", "합니" + da}, {"돼요", "됩니" + da}, {"되요", "됩니" + da},
+                {"해서요", "하기 때문입니다"}, {"있어서요", "있기 때문입니다"}, {"없어서요", "없기 때문입니다"},
                 {"할게요", "하겠습니다"}, {"드릴게요", "드리겠습니다"},
         };
         if (s.endsWith("아니에요")) return s.substring(0, s.length() - 4) + "아닙니" + da;

@@ -17,7 +17,7 @@ final class AudioConversation implements Talk, Segmenter.Listener {
     }
 
     interface Interpreter {
-        Runnable listen(byte[] pcm, String system, String context, Callback cb);      // returns "cancel"
+        Runnable listen(byte[] pcm, int mode, String system, String context, Callback cb);      // returns "cancel"
 
         interface Callback {
             void onProgress(String answer);
@@ -257,7 +257,7 @@ final class AudioConversation implements Talk, Segmenter.Listener {
         p.done = p.failed = false;
         p.error = "";
         final int id = ++p.request;
-        p.cancel = interpreter.listen(p.pcm, settings.audioSystem(sendMode), context(s, p), new Interpreter.Callback() {
+        p.cancel = interpreter.listen(p.pcm, sendMode, settings.audioSystem(sendMode), context(s, p), new Interpreter.Callback() {
             @Override
             public void onProgress(String a) {
                 if (id == p.request) take(p, s, a, false);
@@ -268,7 +268,6 @@ final class AudioConversation implements Talk, Segmenter.Listener {
                 if (id != p.request) return;
                 take(p, s, a, true);
                 p.done = true;
-                p.pcm = null;
                 if (p.turn != null) show(p.turn);
                 pump();
             }

@@ -4,7 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /** User settings, saved on the phone. */
-final class Prefs implements Conversation.Settings, Claude.Access, Gemini.Access, OnlineTranslator.Options, AudioConversation.Settings {
+final class Prefs implements Conversation.Settings, Claude.Access, Gemini.Access, OnlineTranslator.Options, AudioConversation.Settings, RecordedEars.Memory {
     private final SharedPreferences sp;
 
     Prefs(Context c) {
@@ -33,6 +33,16 @@ final class Prefs implements Conversation.Settings, Claude.Access, Gemini.Access
     public String audioSystem(int mode) {
         return Prompts.audio(mode, current(), glossary());
     }
+
+    /** The speech service that can listen to recordings. */
+    @Override
+    public String audioService() { return sp.getString("audio_service", ""); }
+    @Override
+    public void setAudioService(String s) { if (!s.equals(audioService())) sp.edit().putString("audio_service", s).apply(); }
+
+    /** No service on this phone can; the conversation then goes by turns. */
+    boolean noRecordings() { return sp.getBoolean("no_recordings", false); }
+    void setNoRecordings(boolean v) { sp.edit().putBoolean("no_recordings", v).apply(); }
 
     /** Words the recognizer should expect. */
     java.util.ArrayList<String> hints(boolean persian) {

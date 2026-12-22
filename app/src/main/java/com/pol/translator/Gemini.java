@@ -67,7 +67,7 @@ final class Gemini implements Conversation.Translator, AudioConversation.Interpr
     }
 
     @Override
-    public Runnable listen(byte[] pcm, String system, String context, AudioConversation.Interpreter.Callback cb) {
+    public Runnable listen(byte[] pcm, int mode, String system, String context, AudioConversation.Interpreter.Callback cb) {
         Listening l = new Listening(pcm, system, context, cb);
         l.send();
         return l::cancel;

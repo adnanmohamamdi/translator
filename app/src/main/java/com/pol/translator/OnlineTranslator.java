@@ -64,7 +64,7 @@ final class OnlineTranslator implements Conversation.Translator {
                 String known = Phrasebook.find(text, fromPersian);
                 result = known != null ? known : all(Phrasebook.sentences(text, fromPersian), from, to);
                 if (known == null && fromPersian && text.contains("استاد")) result = result.replace("선생님", "교수님");
-                if (known == null && fromPersian && options.tone() == Scenarios.TOP) result = Phrasebook.formal(result);
+                if (known == null) result = fromPersian ? Phrasebook.formal(result) : Phrasebook.polite(result);
             } catch (Exception e) {
                 boolean quota = e instanceof Quota;
                 main.post(() -> {
@@ -88,8 +88,7 @@ final class OnlineTranslator implements Conversation.Translator {
                 status.onStatus("");
                 cb.onTranslation(Reply.OK, out);
             });
-            // Without an email the daily allowance is small: keep it for the translations.
-            if (over[0] || !options.showEnglish() || options.email().isEmpty()) {
+            if (over[0] || !options.showEnglish()) {
                 main.post(() -> {
                     if (!over[0]) cb.onDetails("", "");
                 });

@@ -38,6 +38,24 @@ public class FakeEarsService extends RecognitionService {
     @Override
     protected void onStartListening(Intent i, Callback c) {
         h.removeCallbacksAndMessages(null);
+        android.os.ParcelFileDescriptor recording = i.getParcelableExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE);
+        if (recording != null) {                                      // like Speech Services by Google
+            boolean persianAsked = "fa-IR".equals(i.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE));
+            new Thread(() -> {
+                int bytes = 0;
+                try (java.io.InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(recording)) {
+                    byte[] b = new byte[8192];
+                    for (int n; (n = in.read(b)) > 0; ) bytes += n;
+                } catch (Exception ignored) {
+                }
+                int all = bytes;
+                in(200, () -> {
+                    if (all < 48000) c.error(SpeechRecognizer.ERROR_NO_MATCH);
+                    else c.results(words(persianAsked ? "میخوام ویزامو تمدید کنم چه مدارکی لازمه" : "외국인등록증하고 여권을 보여 주세요"));
+                });
+            }).start();
+            return;
+        }
         boolean fa = "fa-IR".equals(i.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE));
         int n = fa ? persian++ : korean++;
         in(50, () -> c.readyForSpeech(new Bundle()));

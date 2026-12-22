@@ -45,6 +45,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
     private PhoneVoice voice;
     private Conversation byTurns;          // the phone's recognizer: one language at a time
     private AudioConversation byEar;       // Gemini hears the voices: both languages at once
+    private FreeInterpreter free;
     private Talk talk;
 
     private final View[] pages = new View[3];
@@ -111,7 +112,10 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         byTurns = new Conversation(ears, voice, translator, timer, prefs, this);
         ears.connect(byTurns);
         Microphone mic = new Microphone();
-        byEar = new AudioConversation(mic, voice, gemini, timer, prefs, this);
+        RecordedEars recorded = new RecordedEars(this, prefs::hints, prefs);
+        free = new FreeInterpreter(new LanguageId(getApplicationContext()), recorded, translator, prefs, this::byTurnsFromNow);
+        byEar = new AudioConversation(mic, voice, (pcm, mode, system, context, cb) ->
+                (geminiReady() ? gemini : free).listen(pcm, mode, system, context, cb), timer, prefs, this);
         mic.connect(new Microphone.Sink() {
             @Override
             public void onFrame(byte[] frame) {
@@ -144,12 +148,35 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         setContentView(root);
         show(0);
         phone.prepare();
+        free.prepare();
         onState();
     }
 
     private void pickEngine() {
-        if (talk != null) talk.stop();
-        talk = prefs.engine() == Prefs.GEMINI && !prefs.geminiKey().isEmpty() ? byEar : byTurns;
+        use(Conversation.AUTO);
+    }
+
+    private boolean geminiReady() {
+        return prefs.engine() == Prefs.GEMINI && !prefs.geminiKey().isEmpty();
+    }
+
+    /** The conversation hears both languages by itself; single sentences go straight to the phone's recognizer. */
+    private void use(int mode) {
+        boolean ear = geminiReady() || mode == Conversation.AUTO && RecordedEars.possible() && !prefs.noRecordings();
+        Talk t = ear ? byEar : byTurns;
+        if (talk != null && t != talk) talk.stop();
+        talk = t;
+    }
+
+    /** No speech service on this phone takes recordings: go on by turns. */
+    private void byTurnsFromNow() {
+        boolean on = talk.running();
+        talk.stop();
+        prefs.setNoRecordings(true);
+        use(Conversation.AUTO);
+        if (on) talk.start(Conversation.AUTO);
+        onState();
+        toast("سرویس گفتار این گوشی تشخیص خودکار زبان را پشتیبانی نمی‌کند؛ گفتگو نوبتی ادامه پیدا می‌کند. به‌روز کردن Speech Services by Google شاید درستش کند.");
     }
 
     // ---------------------------------------------------------------- conversation
@@ -204,7 +231,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         TextView hello = ui.title("هر کدام به زبان خودتان حرف بزنید", 19);
         hello.setGravity(Gravity.CENTER);
         empty.addView(hello, ui.full(4));
-        TextView how = ui.text("دکمهٔ وسط را بزنید و نوبتی حرف بزنید. برای عوض کردن نوبت، میکروفون فارسی یا 한국어 را بزنید.", 14, Look.MUTED);
+        TextView how = ui.text("دکمهٔ وسط را بزنید؛ زبان هر جمله خودکار تشخیص داده می‌شود. حرف که تمام شد، ترجمه‌اش خوانده می‌شود.", 14, Look.MUTED);
         how.setGravity(Gravity.CENTER);
         how.setPaddingRelative(ui.dp(24), ui.dp(4), ui.dp(24), ui.dp(16));
         empty.addView(how);
@@ -453,7 +480,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         EditText email = ui.field("ایمیل شما (اختیاری)", prefs.email());
         email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         free.addView(email);
-        free.addView(ui.text("با نوشتن ایمیل، سهمیهٔ روزانه از ۵ هزار به ۵۰ هزار نویسه می‌رسد.", 12, Look.MUTED), ui.full(4));
+        free.addView(ui.text("با نوشتن ایمیل، سهمیهٔ روزانه از ۵ هزار به ۵۰ هزار نویسه می‌رسد. برای گفتگوهای طولانی حتماً بنویسید.", 12, Look.MUTED), ui.full(4));
         EditText ckey = secret("کلید Claude API", prefs.claudeKey());
         paid.addView(ckey);
         paid.addView(choices(new String[]{"Haiku", "Sonnet", "Opus"}, prefs.quality(), prefs::setQuality), ui.full(10));
@@ -491,6 +518,8 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         help.addView(link("بررسی ترجمه، شنیدن و صدا", () -> {
             prefs.setGeminiKey(gkey.getText().toString());
             prefs.setClaudeKey(ckey.getText().toString());
+            prefs.setNoRecordings(false);              // try automatic switching again
+            use(Conversation.AUTO);
             check(report);
         }), ui.full(8));
         help.addView(report);
@@ -583,7 +612,8 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
     }
 
     private void check(TextView report) {
-        String state = "شنیدن: " + (talk == byEar ? "✓ Gemini، هر دو زبان با هم" : ears.describe())
+        String state = "شنیدن: " + (geminiReady() ? "✓ Gemini" : prefs.noRecordings() ? "نوبتی؛ " + ears.describe()
+                : prefs.audioService().isEmpty() ? "تشخیص خودکار زبان هنوز امتحان نشده؛ یک بار گفتگو کنید" : "✓ هر دو زبان، خودکار (" + prefs.audioService().split("/")[0].replace("ComponentInfo{", "") + ")")
                 + "\nصدای کره‌ای: " + (voice.has(true) ? "✓" : "✗ نصب نیست")
                 + "\nصدای فارسی: " + (voice.has(false) ? "✓" : "✗ نصب نیست؛ ترجمهٔ فارسی فقط نوشته می‌شود");
         report.setText(state + "\nترجمه: …");
@@ -763,6 +793,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
             return;
         }
+        use(mode);
         if (talk.running() && talk.mode() == mode) {
             if (mode == Conversation.AUTO) talk.stop();
             else talk.finish();
@@ -953,6 +984,7 @@ public class MainActivity extends Activity implements AudioConversation.Screen {
         voice.close();
         phone.close();
         online.close();
+        free.close();
         super.onDestroy();
     }
 

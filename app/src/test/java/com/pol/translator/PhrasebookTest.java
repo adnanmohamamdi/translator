@@ -63,4 +63,17 @@ public class PhrasebookTest {
         assertTrue(w, w.contains("مدارک لازم") && w.contains("کلافه"));
         assertEquals("", Lexicon.in("안녕하세요"));
     }
+
+    @Test
+    public void bothDirectionsAreFormal() {
+        assertEquals("لطفاً کمی بیشتر تلاش کنید. شما اکنون چه می‌خواهید؟", Phrasebook.polite("لطفاً کمی بیشتر تلاش کن. تو الان چه می‌خواهی؟"));
+        assertEquals("من می‌خواهم این کتاب را بخوانم.", Phrasebook.polite("من می‌خوام این کتاب را بخوانم."));
+        assertEquals("병원에 가야 하기 때문입니다.", Phrasebook.formal("병원에 가야 해서요."));
+    }
+
+    @Test
+    public void questionsInTheMiddleOfSpeech() {
+        assertEquals("استاد من نمیتونم جلسه فردا بیام چون باید برم بیمارستان. میشه پنجشنبه بیام؟",
+                Phrasebook.sentences("استاد من نمیتونم جلسه فردا بیام چون باید برم بیمارستان میشه پنجشنبه بیام", true));
+    }
 }

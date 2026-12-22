@@ -92,6 +92,75 @@ public class AppTest {
         ins.runOnMainSync(app::finish);
     }
 
+    /** Without a key: real voices, the app's own language detection, and the real free translator. */
+    @Test
+    public void switchesBetweenLanguagesWithoutAKey() throws Exception {
+        Context ctx = ins.getTargetContext();
+        ins.getUiAutomation().grantRuntimePermission(ctx.getPackageName(), Manifest.permission.RECORD_AUDIO);
+        ins.getUiAutomation().grantRuntimePermission(ins.getContext().getPackageName(), Manifest.permission.RECORD_AUDIO);
+        PhoneEars.only = new ComponentName(ins.getContext().getPackageName(), FakeEarsService.class.getName());
+        Prefs prefs = new Prefs(ctx);
+        prefs.setEngine(Prefs.FREE);
+        prefs.setNoRecordings(false);
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        o.write(new byte[48000]);
+        for (String clip : new String[]{"v10.pcm", "v00.pcm", "v01.pcm", "v11.pcm"}) {       // fa, ko, ko, fa
+            java.io.InputStream in = ins.getContext().getAssets().open(clip);
+            byte[] b = new byte[200000];
+            for (int n; (n = in.read(b)) > 0; ) o.write(b, 0, n);
+            o.write(new byte[32000 * 14]);
+        }
+        Microphone.recording = o.toByteArray();
+        app = ins.startActivitySync(new Intent(ctx, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SystemClock.sleep(1500);
+        press("شروع یا توقف گفتگوی خودکار");
+        long end = SystemClock.elapsedRealtime() + 100000;
+        int fa = 0, ko = 0;
+        while (SystemClock.elapsedRealtime() < end && (fa < 2 || ko < 2)) {
+            SystemClock.sleep(500);
+            int[] n = new int[2];
+            ins.runOnMainSync(() -> {
+                n[0] = count(app.getWindow().getDecorView(), "میخوام ویزامو تمدید کنم چه مدارکی لازمه");
+                n[1] = count(app.getWindow().getDecorView(), "외국인등록증하고 여권을 보여 주세요");
+            });
+            fa = n[0];
+            ko = n[1];
+        }
+        SystemClock.sleep(3000);
+        shot("8-switch");
+        assertTrue("two Persian and two Korean sentences: " + fa + ", " + ko, fa == 2 && ko == 2);
+        ins.runOnMainSync(app::finish);
+    }
+
+    /** The network gives the same answers in the app as where it was trained. */
+    @Test
+    public void languageDetection() throws Exception {
+        LanguageId id = new LanguageId(ins.getTargetContext());
+        id.load();
+        for (String line : new String(all("vectors.txt"), StandardCharsets.UTF_8).trim().split("\n")) {
+            String[] p = line.split(" ");
+            long t0 = SystemClock.elapsedRealtime();
+            float got = id.score(all(p[0]));
+            android.util.Log.i("Pol", line + " got " + got + " in " + (SystemClock.elapsedRealtime() - t0) + " ms");
+            org.junit.Assert.assertEquals(line, Float.parseFloat(p[1]), got, 0.6f);
+        }
+    }
+
+    private byte[] all(String asset) throws Exception {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        try (java.io.InputStream in = ins.getContext().getAssets().open(asset)) {
+            byte[] b = new byte[65536];
+            for (int n; (n = in.read(b)) > 0; ) o.write(b, 0, n);
+        }
+        return o.toByteArray();
+    }
+
+    private int count(View v, String text) {
+        int n = v instanceof TextView && ((TextView) v).getText().toString().replace("\u2060", "").equals(text) ? 1 : 0;
+        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) n += count(((ViewGroup) v).getChildAt(i), text);
+        return n;
+    }
+
     /** Without a key: the phone's speech service, in turns, and the real free translator. */
     @Test
     public void conversationWithoutAKey() throws Exception {
@@ -102,11 +171,11 @@ public class AppTest {
         Prefs prefs = new Prefs(ctx);
         prefs.setEngine(Prefs.FREE);
         prefs.setGeminiKey("");
+        prefs.setNoRecordings(true);
         app = ins.startActivitySync(new Intent(ctx, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         SystemClock.sleep(1500);
         press("شروع یا توقف گفتگوی خودکار");
         SystemClock.sleep(300);
-        shot("8-turn");
         waitFor("안녕하십니까? 좋은 하루 되십시오.", 20000);
         waitFor("سلام، از دیدن شما خوشوقتم.", 40000);
         shot("9-turns");
@@ -164,6 +233,19 @@ public class AppTest {
                 {"ko", "기숙사비는 다음 주까지 내셔야 합니다"}, {"ko", "교수님은 지금 자리에 안 계세요"},
                 {"ko", "논문은 잘 되어 가고 있어요"}, {"ko", "현금으로 하시겠어요 카드로 하시겠어요"},
         };
+        String[][] hard = {
+                {"fa", "با توجه به اینکه بودجه پروژه هنوز تایید نشده خواهشمندم خرید تجهیزات رو تا تصویب نهایی به تعویق بندازید"},
+                {"fa", "اگر امکانش هست میخواستم زمان دفاع رو دو هفته عقب بندازیم چون نتایج آزمایشگاهی هنوز کامل نیست"},
+                {"fa", "هرچند روش پیشنهادی دقت بالاتری داره اما هزینه محاسباتیش برای شبکه های بزرگ خیلی زیاده"},
+                {"fa", "تو الان کجایی من ده دقیقه دیگه میرسم"},
+                {"ko", "연구비 집행 기한이 이번 달 말까지이므로 미집행 잔액은 반납하셔야 하며 연장을 원하시면 사유서를 첨부하여 신청해 주시기 바랍니다"},
+                {"ko", "제출하신 서류에 미비한 점이 있어서 보완 요청을 드렸는데 아직 회신을 받지 못했습니다"},
+                {"ko", "수치해석 결과가 실험값과 차이가 나는 이유는 난류 모델의 한계 때문인 것으로 보입니다"},
+                {"ko", "야 너 밥 먹었어 빨리 와"},
+        };
+        int more = say.length;
+        say = java.util.Arrays.copyOf(say, more + hard.length);
+        System.arraycopy(hard, 0, say, more, hard.length);
         say = java.util.Arrays.copyOf(say, say.length + 4);
         say[say.length - 4] = new String[]{"fa", "سلام استاد من دیروز نتایج شبیه سازی رو بررسی کردم دقت حلگر در عدد ماخ پایین خوب نیست برای همین روش جدیدی پیاده سازی کردم الان خطا نصف شده فقط زمان محاسبات کمی بیشتر شده میخواستم نظر شما رو بدونم اگر موافق باشید مقاله رو هفته آینده براتون میفرستم"};
         say[say.length - 3] = new String[]{"ko", "안녕하세요 이번 학기 연구비 정산 때문에 연락드렸습니다 구비서류가 아직 제출되지 않았습니다 견적서하고 세금계산서를 금요일까지 산학협력단에 보내 주세요 기한이 지나면 불이익이 있을 수 있으니까 꼭 확인해 주시기 바랍니다 궁금한 점이 있으면 언제든지 말씀해 주세요"};
