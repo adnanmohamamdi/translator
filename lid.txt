@@ -1,0 +1,12 @@
+whisper-tiny lid 2s: 20/60  0.10s each  wrong [('fa', 'si'), ('ko', 'ja'), ('fa', 'th'), ('ko', 'ja'), ('fa', 'ur'), ('ko', 'ja'), ('fa', 'nn'), ('fa', 'en'), ('fa', 'en'), ('fa', 'nn'), ('ko', 'de'), ('fa', 'ar'), ('fa', 'nn'), ('fa', 'nn'), ('fa', 'tr'), ('fa', 'nn'), ('fa', 'nn'), ('fa', 'en'), ('fa', 'en'), ('fa', 'pl'), ('fa', 'fr'), ('ko', 'ja'), ('fa', 'en'), ('ko', 'zh'), ('fa', 'fr'), ('fa', 'fr'), ('ko', 'ja'), ('fa', 'nn'), ('fa', 'nn'), ('fa', 'pt'), ('fa', 'ru'), ('fa', 'it'), ('ko', 'nn'), ('fa', 'ja'), ('ko', 'nn'), ('fa', 'de'), ('ko', 'nn'), ('fa', 'nn'), ('fa', 'nn'), ('fa', 'en')]
+whisper-tiny lid 4s: 35/60  0.13s each  wrong [('fa', 'ar'), ('fa', 'hu'), ('fa', 'sv'), ('fa', 'ar'), ('fa', 'ar'), ('fa', 'he'), ('fa', 'nn'), ('fa', 'tr'), ('fa', 'tr'), ('fa', 'en'), ('fa', 'en'), ('fa', 'tr'), ('fa', 'tr'), ('fa', 'ar'), ('fa', 'ar'), ('fa', 'es'), ('fa', 'es'), ('fa', 'nn'), ('fa', 'la'), ('fa', 'ja'), ('fa', 'en'), ('fa', 'si'), ('fa', 'es'), ('fa', 'tr'), ('fa', 'en')]
+whisper-tiny lid 30s: 47/60  0.30s each  wrong [('fa', 'tr'), ('fa', 'hu'), ('fa', 'ar'), ('fa', 'ar'), ('fa', 'ar'), ('fa', 'ar'), ('fa', 'en'), ('fa', 'tr'), ('fa', 'it'), ('fa', 'la'), ('fa', 'sv'), ('fa', 'es'), ('fa', 'tr')]
+total 249792
+drwxr-xr-x  3 runner runner      4096 Jul 13  2024 .
+drwxr-xr-x 10 runner runner      4096 Dec 22 12:32 ..
+drwxr-xr-x  2 runner runner      4096 Dec 22 12:32 test_wavs
+-rw-r--r--  1 runner runner  89855401 Jul 13  2024 tiny-decoder.int8.onnx
+-rw-r--r--  1 runner runner 114505801 Jul 13  2024 tiny-decoder.onnx
+-rw-r--r--  1 runner runner  12937772 Jul 13  2024 tiny-encoder.int8.onnx
+-rw-r--r--  1 runner runner  37647080 Jul 13  2024 tiny-encoder.onnx
+-rw-r--r--  1 runner runner    816730 Jul 13  2024 tiny-tokens.txt
